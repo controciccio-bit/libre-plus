@@ -1,0 +1,6 @@
+{
+  "name": "LibrePulse",
+  "description": "Lettura locale dei valori glicemici da FreeStyle LibreLink 2 e visualizzazione in notifica persistente su schermo bloccato e sbloccato.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
