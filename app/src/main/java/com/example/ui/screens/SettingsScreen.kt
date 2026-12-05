@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,19 +12,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,7 +48,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.GlucoseFormatter
 import com.example.data.GlucoseUnit
@@ -48,6 +59,7 @@ import com.example.ui.MainUiState
 import com.example.ui.theme.LocalGlucoseColors
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     uiState: MainUiState,
@@ -64,7 +76,7 @@ fun SettingsScreen(
     onRequestBlePermissionsAndScan: () -> Unit,
     onStopBleScan: () -> Unit,
     onSaveLluCredentials: (String, String, String, Boolean) -> Unit,
-    onTestLluSync: () -> Unit,
+    onSyncLluNow: (String, String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalGlucoseColors.current
@@ -82,6 +94,7 @@ fun SettingsScreen(
     var lluPassword by remember(llu.password) { mutableStateOf(llu.password) }
     var lluRegion by remember(llu.region) { mutableStateOf(llu.region) }
     var lluEnabled by remember(llu.enabled) { mutableStateOf(llu.enabled) }
+    var showPassword by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -110,7 +123,10 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.CloudDone,
                                     contentDescription = null,
@@ -134,7 +150,7 @@ fun SettingsScreen(
                         }
 
                         Text(
-                            text = "Inserisci l'account email e password di LibreLinkUp per ricevere il valore ogni minuto nella notifica, anche a schermo bloccato.",
+                            text = "Accedi con il tuo account follower LibreLinkUp (non quello paziente di FreeStyle LibreLink) dopo aver accettato la condivisione dal sensore.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -144,6 +160,10 @@ fun SettingsScreen(
                             onValueChange = { lluEmail = it },
                             label = { Text("Email LibreLinkUp") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("llu_email_input")
@@ -154,26 +174,75 @@ fun SettingsScreen(
                             onValueChange = { lluPassword = it },
                             label = { Text("Password LibreLinkUp") },
                             singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            trailingIcon = {
+                                IconButton(onClick = { showPassword = !showPassword }) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (showPassword) "Nascondi password" else "Mostra password"
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("llu_password_input")
                         )
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Regione:", style = MaterialTheme.typography.labelLarge)
-                            listOf("EU", "US", "DE", "FR").forEach { reg ->
-                                FilterChip(
-                                    selected = lluRegion == reg,
-                                    onClick = {
-                                        lluRegion = reg
-                                        onSaveLluCredentials(lluEmail, lluPassword, reg, lluEnabled)
-                                    },
-                                    label = { Text(reg) }
-                                )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf("AUTO", "EU", "EU2", "DE", "FR", "US").forEach { reg ->
+                                    FilterChip(
+                                        selected = lluRegion == reg,
+                                        onClick = { lluRegion = reg },
+                                        label = { Text(if (reg == "AUTO") "Auto" else reg) }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (uiState.lluStatusMessage != null) {
+                            val bgColor = when (uiState.lluStatusSuccess) {
+                                true -> semantic.inRange.copy(alpha = 0.12f)
+                                false -> MaterialTheme.colorScheme.errorContainer
+                                null -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val textColor = when (uiState.lluStatusSuccess) {
+                                true -> semantic.inRange
+                                false -> MaterialTheme.colorScheme.onErrorContainer
+                                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = bgColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("llu_status_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (uiState.isLluSyncing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                    Text(
+                                        text = uiState.lluStatusMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = textColor
+                                    )
+                                }
                             }
                         }
 
@@ -183,17 +252,23 @@ fun SettingsScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    onSaveLluCredentials(lluEmail, lluPassword, lluRegion, lluEnabled)
+                                    lluEnabled = true
+                                    onSaveLluCredentials(lluEmail, lluPassword, lluRegion, true)
                                 },
+                                enabled = !uiState.isLluSyncing,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("save_llu_btn")
                             ) {
-                                Text("Salva Account")
+                                Text("Accedi e Salva")
                             }
 
                             OutlinedButton(
-                                onClick = onTestLluSync,
+                                onClick = {
+                                    lluEnabled = true
+                                    onSyncLluNow(lluEmail, lluPassword, lluRegion)
+                                },
+                                enabled = !uiState.isLluSyncing,
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("test_llu_btn")

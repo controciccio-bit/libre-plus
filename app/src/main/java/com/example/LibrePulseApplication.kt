@@ -31,6 +31,7 @@ class LibrePulseApplication : Application() {
         notificationManager = GlucoseNotificationManager(this)
         repository = GlucoseRepository(
             glucoseDao = database.glucoseDao(),
+            insulinNoteDao = database.insulinNoteDao(),
             preferences = preferences,
             notificationManager = notificationManager
         )

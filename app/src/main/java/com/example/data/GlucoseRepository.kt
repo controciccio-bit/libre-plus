@@ -17,6 +17,7 @@ data class CaptureDiagnostics(
 
 class GlucoseRepository(
     private val glucoseDao: GlucoseDao,
+    private val insulinNoteDao: InsulinNoteDao,
     val preferences: MonitorPreferences,
     private val notificationManager: GlucoseNotificationManager
 ) {
@@ -27,10 +28,38 @@ class GlucoseRepository(
 
     val latestReading: Flow<GlucoseReadingEntity?> = glucoseDao.observeLatestReading()
     val recentReadings: Flow<List<GlucoseReadingEntity>> = glucoseDao.observeRecentReadings(240)
+    val recentInsulinNotes: Flow<List<InsulinNoteEntity>> = insulinNoteDao.observeRecentNotes(50)
     val settings: Flow<UserSettings> = preferences.settingsFlow
 
     fun observeReadingsSince(sinceMillis: Long): Flow<List<GlucoseReadingEntity>> =
         glucoseDao.observeReadingsSince(sinceMillis)
+
+    suspend fun addInsulinNote(
+        units: Double,
+        insulinType: InsulinType,
+        carbsGrams: Int?,
+        note: String,
+        timestampMillis: Long = System.currentTimeMillis()
+    ) {
+        val currentGlucose = glucoseDao.getLatestSync()?.valueMgDl
+        insulinNoteDao.insert(
+            InsulinNoteEntity(
+                units = units.coerceIn(0.0, 200.0),
+                insulinType = insulinType,
+                carbsGrams = carbsGrams?.takeIf { it > 0 },
+                glucoseMgDlAtEntry = currentGlucose,
+                note = note.trim(),
+                timestampMillis = timestampMillis
+            )
+        )
+    }
+
+    suspend fun getRecentInsulinNotesSince(sinceMillis: Long): List<InsulinNoteEntity> =
+        insulinNoteDao.getNotesSince(sinceMillis)
+
+    suspend fun deleteInsulinNote(id: Long) {
+        insulinNoteDao.deleteById(id)
+    }
 
     suspend fun recordReading(
         valueMgDl: Int,

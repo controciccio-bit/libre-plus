@@ -44,9 +44,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.GlucoseFormatter
 import com.example.data.GlucoseStatus
+import com.example.data.InsulinType
 import com.example.libre.NfcScanResult
 import com.example.ui.MainUiState
 import com.example.ui.components.GlucoseTrendChart
+import com.example.ui.components.InsulinAiAssistantCard
+import com.example.ui.components.InsulinNotesCard
 import com.example.ui.components.LockScreenPreviewCard
 import com.example.ui.theme.LocalGlucoseColors
 
@@ -60,6 +63,9 @@ fun DashboardScreen(
     onOpenListenerSettings: () -> Unit,
     onOpenInstalledLibreApp: () -> Unit,
     onSelectChartRange: (Int) -> Unit,
+    onAddInsulinNote: (units: Double, type: InsulinType, carbsGrams: Int?, note: String) -> Unit,
+    onDeleteInsulinNote: (Long) -> Unit,
+    onCalculateInsulinWithAi: (mealInput: String, carbRatio: Double, correctionFactor: Double, targetGlucose: Int, extraNote: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalGlucoseColors.current
@@ -331,17 +337,6 @@ fun DashboardScreen(
                 }
             }
 
-            // Anteprima e controllo Schermo Bloccato
-            item {
-                LockScreenPreviewCard(
-                    latestReading = uiState.latestReading,
-                    settings = uiState.settings,
-                    isServiceRunning = uiState.isServiceRunning,
-                    onToggleLockscreenVisibility = onToggleLockscreenVisibility,
-                    onRefreshNotification = onRefreshNotification
-                )
-            }
-
             // Grafico Andamento
             item {
                 Card(
@@ -379,6 +374,45 @@ fun DashboardScreen(
                         )
                     }
                 }
+            }
+
+            // Note e Tracciamento Insulina
+            item {
+                InsulinNotesCard(
+                    notes = uiState.insulinNotes,
+                    onAddNote = onAddInsulinNote,
+                    onDeleteNote = onDeleteInsulinNote
+                )
+            }
+
+            // Assistente AI Calcolo Insulina
+            item {
+                InsulinAiAssistantCard(
+                    latestReading = uiState.latestReading,
+                    settings = uiState.settings,
+                    aiState = uiState.insulinAiState,
+                    onCalculate = onCalculateInsulinWithAi,
+                    onRegisterSuggestedDose = { units, mealInput ->
+                        val carbsDigits = mealInput.trim().takeWhile { it.isDigit() }.toIntOrNull()
+                        val noteText = if (mealInput.isNotBlank()) {
+                            "Da stima AI • $mealInput"
+                        } else {
+                            "Da stima AI"
+                        }
+                        onAddInsulinNote(units, InsulinType.RAPID, carbsDigits, noteText)
+                    }
+                )
+            }
+
+            // Anteprima e controllo Schermo Bloccato
+            item {
+                LockScreenPreviewCard(
+                    latestReading = uiState.latestReading,
+                    settings = uiState.settings,
+                    isServiceRunning = uiState.isServiceRunning,
+                    onToggleLockscreenVisibility = onToggleLockscreenVisibility,
+                    onRefreshNotification = onRefreshNotification
+                )
             }
 
             // Indicatore NFC automatico

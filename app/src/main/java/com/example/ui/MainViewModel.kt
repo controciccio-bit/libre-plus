@@ -3,11 +3,16 @@ package com.example.ui
 import android.app.Application
 import android.content.Context
 import android.nfc.NfcAdapter
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LibrePulseApplication
+import com.example.ai.InsulinAiAdvisor
+import com.example.ai.InsulinAiState
 import com.example.data.GlucoseReadingEntity
 import com.example.data.GlucoseUnit
+import com.example.data.InsulinNoteEntity
+import com.example.data.InsulinType
 import com.example.data.ReadingSource
 import com.example.data.UserSettings
 import com.example.libre.DiscoveredBleSensor
@@ -17,8 +22,11 @@ import com.example.libre.LibreLinkUpCredentialsStore
 import com.example.libre.LibreLinkUpSyncWorker
 import com.example.libre.LibreNotificationListenerService
 import com.example.libre.LluCredentials
+import com.example.libre.LluSyncResult
 import com.example.libre.NfcScanResult
 import com.example.notification.GlucoseMonitorService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,8 +37,13 @@ import kotlinx.coroutines.launch
 data class MainUiState(
     val latestReading: GlucoseReadingEntity? = null,
     val readings: List<GlucoseReadingEntity> = emptyList(),
+    val insulinNotes: List<InsulinNoteEntity> = emptyList(),
+    val insulinAiState: InsulinAiState = InsulinAiState.Idle,
     val settings: UserSettings = UserSettings(),
     val lluCredentials: LluCredentials = LluCredentials(),
+    val isLluSyncing: Boolean = false,
+    val lluStatusMessage: String? = null,
+    val lluStatusSuccess: Boolean? = null,
     val isServiceRunning: Boolean = false,
     val isListenerConnected: Boolean = false,
     val detectedLibreNotification: Boolean = false,
@@ -51,16 +64,29 @@ data class MainUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        private const val TAG = "MainViewModel"
+    }
+
     private val app = application as LibrePulseApplication
     private val repository = app.repository
     private val bleScanner = app.bleScanner
     private val notificationManager = app.notificationManager
     private val lluStore = LibreLinkUpCredentialsStore(application)
+    private val insulinAiAdvisor by lazy { InsulinAiAdvisor() }
 
     private val _permissionSnapshot = MutableStateFlow(readSystemSnapshot(application))
     private val _lastNfcResult = MutableStateFlow<NfcScanResult?>(null)
     private val _selectedChartRangeHours = MutableStateFlow(6)
     private val _snackbarMessage = MutableStateFlow<String?>(null)
+    private val _lluUiStatus = MutableStateFlow(LluUiStatus())
+    private val _insulinAiState = MutableStateFlow<InsulinAiState>(InsulinAiState.Idle)
+
+    private data class LluUiStatus(
+        val isSyncing: Boolean = false,
+        val message: String? = null,
+        val isSuccess: Boolean? = null
+    )
 
     private data class SystemSnapshot(
         val hasNotificationPermission: Boolean,
@@ -89,9 +115,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.latestReading,
         repository.recentReadings,
         repository.settings,
-        lluStore.credentialsFlow
-    ) { latest, readings, settings, llu ->
-        QuadData(latest, readings, settings, llu)
+        lluStore.credentialsFlow,
+        _lluUiStatus
+    ) { latest, readings, settings, llu, lluStatus ->
+        BaseData(latest, readings, settings, llu, lluStatus)
     }
 
     private val sensorStateFlow = combine(
@@ -113,17 +140,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         BleAndUiData(devices, scanning, error, snackbar)
     }
 
+    private val notesAndAiFlow = combine(
+        repository.recentInsulinNotes,
+        _insulinAiState
+    ) { notes, aiState ->
+        notes to aiState
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         baseDataFlow,
         sensorStateFlow,
         bleStateFlow,
-        GlucoseMonitorService.isRunning
-    ) { base, sensor, ble, serviceRunning ->
+        GlucoseMonitorService.isRunning,
+        notesAndAiFlow
+    ) { base, sensor, ble, serviceRunning, notesAndAi ->
         MainUiState(
             latestReading = base.latest,
             readings = base.readings,
+            insulinNotes = notesAndAi.first,
+            insulinAiState = notesAndAi.second,
             settings = base.settings,
             lluCredentials = base.llu,
+            isLluSyncing = base.lluStatus.isSyncing,
+            lluStatusMessage = base.lluStatus.message,
+            lluStatusSuccess = base.lluStatus.isSuccess,
             isServiceRunning = serviceRunning,
             isListenerConnected = sensor.listenerConnected,
             detectedLibreNotification = sensor.libreNotifActive,
@@ -150,7 +190,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val creds = lluStore.getCredentials()
-            if (creds.enabled && creds.email.isNotBlank()) {
+            if (creds.enabled && creds.email.isNotBlank() && creds.password.isNotBlank()) {
                 LibreLinkUpSyncWorker.schedule(app)
             }
         }
@@ -177,29 +217,164 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveLluCredentials(email: String, pass: String, region: String, enabled: Boolean) {
+    fun addInsulinNote(
+        units: Double,
+        insulinType: InsulinType,
+        carbsGrams: Int?,
+        note: String
+    ) {
+        if (units <= 0.0 && (carbsGrams == null || carbsGrams <= 0) && note.isBlank()) {
+            _snackbarMessage.value = "Inserisci almeno le unità di insulina, i carboidrati o una nota."
+            return
+        }
         viewModelScope.launch {
-            lluStore.saveCredentials(email, pass, region, enabled)
-            if (enabled) {
-                LibreLinkUpSyncWorker.schedule(app)
-                _snackbarMessage.value = "LibreLinkUp attivato: sincronizzazione ogni 1 minuto."
-                testLluSync()
+            repository.addInsulinNote(
+                units = units,
+                insulinType = insulinType,
+                carbsGrams = carbsGrams,
+                note = note
+            )
+            _snackbarMessage.value = if (units > 0.0) {
+                "Registrato: $units U (${insulinType.shortLabel})."
             } else {
-                _snackbarMessage.value = "LibreLinkUp disattivato."
+                "Nota salvata."
             }
         }
     }
 
-    fun testLluSync() {
+    fun deleteInsulinNote(id: Long) {
         viewModelScope.launch {
-            _snackbarMessage.value = "Connessione a LibreLinkUp in corso..."
-            val success = LibreLinkUpSyncWorker.pollNow(app)
-            if (success) {
-                _snackbarMessage.value = "Sincronizzazione LibreLinkUp riuscita!"
-            } else {
-                _snackbarMessage.value = "Errore di connessione a LibreLinkUp. Verifica email e password."
+            repository.deleteInsulinNote(id)
+            _snackbarMessage.value = "Nota eliminata."
+        }
+    }
+
+    fun calculateInsulinWithAi(
+        mealOrCarbsInput: String,
+        carbRatioGramsPerUnit: Double,
+        correctionFactorMgDlPerUnit: Double,
+        targetGlucoseMgDl: Int,
+        extraContextNote: String
+    ) {
+        if (carbRatioGramsPerUnit <= 0.0 || correctionFactorMgDlPerUnit <= 0.0) {
+            _insulinAiState.value = InsulinAiState.Error(
+                "Inserisci valori positivi validi per rapporto I:C e fattore di correzione."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _insulinAiState.value = InsulinAiState.Loading
+            try {
+                repository.preferences.setBolusParameters(
+                    carbRatioGramsPerUnit = carbRatioGramsPerUnit,
+                    correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
+                    targetGlucoseMgDl = targetGlucoseMgDl
+                )
+                val currentSettings = repository.preferences.getCurrentSettings()
+                val sixHoursAgo = System.currentTimeMillis() - 6 * 3600_000L
+                val recentNotes = repository.getRecentInsulinNotesSince(sixHoursAgo)
+                val latestReading = uiState.value.latestReading
+
+                val advice = insulinAiAdvisor.estimateInsulin(
+                    latestReading = latestReading,
+                    recentNotes = recentNotes,
+                    mealOrCarbsInput = mealOrCarbsInput.trim(),
+                    carbRatioGramsPerUnit = carbRatioGramsPerUnit,
+                    correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
+                    targetGlucoseMgDl = targetGlucoseMgDl,
+                    extraContextNote = extraContextNote.trim(),
+                    settings = currentSettings
+                )
+                _insulinAiState.value = InsulinAiState.Success(advice)
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI insulin calculation timed out", e)
+                _insulinAiState.value = InsulinAiState.Error(
+                    "Tempo scaduto durante la risposta AI. Riprova tra poco."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI insulin calculation failed", e)
+                _insulinAiState.value = InsulinAiState.Error(
+                    e.localizedMessage ?: "Impossibile ottenere la stima dall'assistente AI."
+                )
             }
         }
+    }
+
+    fun resetInsulinAiState() {
+        _insulinAiState.value = InsulinAiState.Idle
+    }
+
+    fun saveLluCredentials(email: String, pass: String, region: String, enabled: Boolean) {
+        val cleanEmail = email.trim()
+        val cleanPass = pass.replace("\r", "").replace("\n", "")
+        viewModelScope.launch {
+            lluStore.saveCredentials(cleanEmail, cleanPass, region, enabled)
+            if (!enabled) {
+                _lluUiStatus.value = LluUiStatus(
+                    isSyncing = false,
+                    message = "Sincronizzazione LibreLinkUp disattivata.",
+                    isSuccess = null
+                )
+                _snackbarMessage.value = "LibreLinkUp disattivato."
+                return@launch
+            }
+            if (cleanEmail.isBlank() || cleanPass.isBlank()) {
+                _lluUiStatus.value = LluUiStatus(
+                    isSyncing = false,
+                    message = "Inserisci email e password di LibreLinkUp e premi Accedi e Sincronizza.",
+                    isSuccess = false
+                )
+                return@launch
+            }
+            LibreLinkUpSyncWorker.schedule(app)
+            runLluSyncInternal(forceFreshLogin = true)
+        }
+    }
+
+    fun syncLluNow(email: String, pass: String, region: String) {
+        val cleanEmail = email.trim()
+        val cleanPass = pass.replace("\r", "").replace("\n", "")
+        if (cleanEmail.isBlank() || cleanPass.isBlank()) {
+            val msg = "Inserisci email e password di LibreLinkUp."
+            _lluUiStatus.value = LluUiStatus(isSyncing = false, message = msg, isSuccess = false)
+            _snackbarMessage.value = msg
+            return
+        }
+        viewModelScope.launch {
+            val current = lluStore.getCredentials()
+            val normalizedRegion = region.trim().ifBlank { "AUTO" }.uppercase()
+            val credentialsChanged = current.email != cleanEmail ||
+                current.password != cleanPass ||
+                current.region != normalizedRegion
+            if (credentialsChanged || !current.enabled) {
+                lluStore.saveCredentials(cleanEmail, cleanPass, normalizedRegion, enabled = true)
+            }
+            LibreLinkUpSyncWorker.schedule(app)
+            runLluSyncInternal(forceFreshLogin = credentialsChanged)
+        }
+    }
+
+    private suspend fun runLluSyncInternal(forceFreshLogin: Boolean) {
+        _lluUiStatus.value = LluUiStatus(
+            isSyncing = true,
+            message = "Connessione a LibreLinkUp in corso...",
+            isSuccess = null
+        )
+        val result = LibreLinkUpSyncWorker.pollWithStatus(
+            context = app,
+            forceSync = true,
+            forceFreshLogin = forceFreshLogin
+        )
+        val msg = result.toUserMessage()
+        val isSuccess = result is LluSyncResult.Success
+        _lluUiStatus.value = LluUiStatus(
+            isSyncing = false,
+            message = msg,
+            isSuccess = isSuccess
+        )
+        _snackbarMessage.value = msg
     }
 
     fun setServiceActive(enable: Boolean) {
@@ -337,11 +512,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _snackbarMessage.value = null
     }
 
-    private data class QuadData(
+    private data class BaseData(
         val latest: GlucoseReadingEntity?,
         val readings: List<GlucoseReadingEntity>,
         val settings: UserSettings,
-        val llu: LluCredentials
+        val llu: LluCredentials,
+        val lluStatus: LluUiStatus
     )
 
     private data class SensorData(

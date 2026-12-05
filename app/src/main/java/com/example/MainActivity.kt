@@ -56,6 +56,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ai.configureAppCheck
 import com.example.libre.LibreNfcReader
 import com.example.ui.MainViewModel
 import com.example.ui.screens.DashboardScreen
@@ -108,6 +109,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
 
         nfcReader = LibreNfcReader { result ->
@@ -339,7 +341,10 @@ private fun LibrePulseAppRoot(
                             onRequestNotificationPermission = requestNotifications,
                             onOpenListenerSettings = onOpenListenerSettings,
                             onOpenInstalledLibreApp = viewModel::openInstalledLibreApp,
-                            onSelectChartRange = viewModel::setChartRangeHours
+                            onSelectChartRange = viewModel::setChartRangeHours,
+                            onAddInsulinNote = viewModel::addInsulinNote,
+                            onDeleteInsulinNote = viewModel::deleteInsulinNote,
+                            onCalculateInsulinWithAi = viewModel::calculateInsulinWithAi
                         )
                     }
 
@@ -368,7 +373,7 @@ private fun LibrePulseAppRoot(
                             onRequestBlePermissionsAndScan = requestBleAndScan,
                             onStopBleScan = viewModel::stopBleScan,
                             onSaveLluCredentials = viewModel::saveLluCredentials,
-                            onTestLluSync = viewModel::testLluSync
+                            onSyncLluNow = viewModel::syncLluNow
                         )
                     }
                 }

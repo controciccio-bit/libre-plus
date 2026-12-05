@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -27,6 +28,9 @@ class MonitorPreferences(private val context: Context) {
         val DYNAMIC_ICON = booleanPreferencesKey("dynamic_statusbar_icon")
         val MONITORED_PACKAGES = stringPreferencesKey("monitored_packages")
         val SILENCED_UNTIL = longPreferencesKey("silenced_until_millis")
+        val CARB_RATIO = doublePreferencesKey("carb_ratio_g_per_u")
+        val CORRECTION_FACTOR = doublePreferencesKey("correction_factor_mgdl_per_u")
+        val TARGET_GLUCOSE = intPreferencesKey("target_glucose_mgdl")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -47,7 +51,10 @@ class MonitorPreferences(private val context: Context) {
             dynamicStatusBarIcon = prefs[Keys.DYNAMIC_ICON] ?: defaults.dynamicStatusBarIcon,
             monitoredPackagePrefixes =
                 prefs[Keys.MONITORED_PACKAGES] ?: defaults.monitoredPackagePrefixes,
-            silencedUntilMillis = prefs[Keys.SILENCED_UNTIL] ?: 0L
+            silencedUntilMillis = prefs[Keys.SILENCED_UNTIL] ?: 0L,
+            carbRatioGramsPerUnit = prefs[Keys.CARB_RATIO] ?: defaults.carbRatioGramsPerUnit,
+            correctionFactorMgDlPerUnit = prefs[Keys.CORRECTION_FACTOR] ?: defaults.correctionFactorMgDlPerUnit,
+            targetGlucoseMgDl = prefs[Keys.TARGET_GLUCOSE] ?: defaults.targetGlucoseMgDl
         )
     }
 
@@ -93,5 +100,17 @@ class MonitorPreferences(private val context: Context) {
 
     suspend fun clearSilence() {
         context.dataStore.edit { it[Keys.SILENCED_UNTIL] = 0L }
+    }
+
+    suspend fun setBolusParameters(
+        carbRatioGramsPerUnit: Double,
+        correctionFactorMgDlPerUnit: Double,
+        targetGlucoseMgDl: Int
+    ) {
+        context.dataStore.edit {
+            it[Keys.CARB_RATIO] = carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+            it[Keys.CORRECTION_FACTOR] = correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0)
+            it[Keys.TARGET_GLUCOSE] = targetGlucoseMgDl.coerceIn(70, 180)
+        }
     }
 }

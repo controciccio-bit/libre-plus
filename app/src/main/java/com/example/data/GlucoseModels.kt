@@ -33,6 +33,13 @@ enum class GlucoseStatus(val labelIt: String) {
     CRITICAL_HIGH("Iperglicemia elevata")
 }
 
+enum class InsulinType(val labelIt: String, val shortLabel: String) {
+    RAPID("Rapida (Bolo)", "Rapida"),
+    BASAL("Basale (Lenta)", "Basale"),
+    CORRECTION("Correzione", "Correzione"),
+    OTHER("Nota / Pasto", "Nota")
+}
+
 data class UserSettings(
     val unit: GlucoseUnit = GlucoseUnit.MG_DL,
     val lowThresholdMgDl: Int = 70,
@@ -45,7 +52,10 @@ data class UserSettings(
     val dynamicStatusBarIcon: Boolean = true,
     val monitoredPackagePrefixes: String =
         "com.freestylelibre,com.librelink,com.abbott,glucodata,dexdrip,juggluco",
-    val silencedUntilMillis: Long = 0L
+    val silencedUntilMillis: Long = 0L,
+    val carbRatioGramsPerUnit: Double = 10.0,
+    val correctionFactorMgDlPerUnit: Double = 50.0,
+    val targetGlucoseMgDl: Int = 110
 )
 
 object GlucoseFormatter {

@@ -15,7 +15,7 @@ private val Context.lluDataStore by preferencesDataStore(name = "librelinkup_cre
 data class LluCredentials(
     val email: String = "",
     val password: String = "",
-    val region: String = "EU",
+    val region: String = "AUTO",
     val enabled: Boolean = false,
     val patientId: String = "",
     val authToken: String = "",
@@ -40,7 +40,7 @@ class LibreLinkUpCredentialsStore(private val context: Context) {
         LluCredentials(
             email = prefs[Keys.EMAIL] ?: "",
             password = prefs[Keys.PASSWORD] ?: "",
-            region = prefs[Keys.REGION] ?: "EU",
+            region = prefs[Keys.REGION] ?: "AUTO",
             enabled = prefs[Keys.ENABLED] ?: false,
             patientId = prefs[Keys.PATIENT_ID] ?: "",
             authToken = prefs[Keys.AUTH_TOKEN] ?: "",
@@ -54,8 +54,8 @@ class LibreLinkUpCredentialsStore(private val context: Context) {
     suspend fun saveCredentials(email: String, password: String, region: String, enabled: Boolean) {
         context.lluDataStore.edit {
             it[Keys.EMAIL] = email.trim()
-            it[Keys.PASSWORD] = password
-            it[Keys.REGION] = region
+            it[Keys.PASSWORD] = password.replace("\r", "").replace("\n", "")
+            it[Keys.REGION] = region.trim().ifBlank { "AUTO" }.uppercase()
             it[Keys.ENABLED] = enabled
             // Resetta sessione precedente quando cambiano credenziali o regione
             it[Keys.AUTH_TOKEN] = ""
