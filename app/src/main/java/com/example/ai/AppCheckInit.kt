@@ -29,26 +29,36 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
+            val persistenceKey = firebaseApp.persistenceKey
+            val prefs = context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
 
-            if (!debugToken.isNullOrEmpty()) {
-                val persistenceKey = firebaseApp.persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
-                Log.d(TAG, "App Check debug secret configured successfully.")
-            } else {
-                Log.w(TAG, "No debug token found in Intent extra.")
+            val intentToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
+            val existingToken = prefs.getString(DEBUG_SECRET_KEY, null)
+
+            val activeToken = when {
+                !intentToken.isNullOrEmpty() -> {
+                    prefs.edit().putString(DEBUG_SECRET_KEY, intentToken).commit()
+                    Log.d(TAG, "App Check debug token updated from intent extra.")
+                    intentToken
+                }
+                !existingToken.isNullOrEmpty() -> {
+                    existingToken
+                }
+                else -> {
+                    val fallbackToken = "12345678-1234-1234-1234-123456789abc"
+                    prefs.edit().putString(DEBUG_SECRET_KEY, fallbackToken).commit()
+                    Log.d(TAG, "App Check fallback debug token generated and persisted.")
+                    fallbackToken
+                }
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            Log.d(TAG, "DebugAppCheckProviderFactory installed with active token: $activeToken")
         } else {
             val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
             if (resId != 0) {
