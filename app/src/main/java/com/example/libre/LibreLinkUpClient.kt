@@ -103,6 +103,7 @@ interface LibreLinkUpApi {
         @Header("Accept") accept: String = "application/json",
         @Header("Content-Type") contentType: String = "application/json",
         @Header("Cache-Control") cacheControl: String = "no-cache",
+        @Header("User-Agent") userAgent: String = "LibreLinkUp/${LibreLinkUpClient.activeVersion} (Android)",
         @Body request: LibreLoginRequest
     ): Response<LibreLoginResponse>
 
@@ -112,6 +113,7 @@ interface LibreLinkUpApi {
         @Header("version") version: String = LibreLinkUpClient.activeVersion,
         @Header("Accept") accept: String = "application/json",
         @Header("Cache-Control") cacheControl: String = "no-cache",
+        @Header("User-Agent") userAgent: String = "LibreLinkUp/${LibreLinkUpClient.activeVersion} (Android)",
         @Header("Authorization") token: String,
         @Header("Account-Id") accountIdHash: String
     ): Response<LibreConnectionsResponse>
@@ -123,6 +125,7 @@ interface LibreLinkUpApi {
         @Header("version") version: String = LibreLinkUpClient.activeVersion,
         @Header("Accept") accept: String = "application/json",
         @Header("Cache-Control") cacheControl: String = "no-cache",
+        @Header("User-Agent") userAgent: String = "LibreLinkUp/${LibreLinkUpClient.activeVersion} (Android)",
         @Header("Authorization") token: String,
         @Header("Account-Id") accountIdHash: String
     ): Response<LibreGraphResponse>
