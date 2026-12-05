@@ -1,11 +1,18 @@
 package com.example
 
 import android.app.Application
+import android.util.Log
 import com.example.data.AppDatabase
 import com.example.data.GlucoPulseRepository
 import com.example.data.TherapyPreferences
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 
 class GlucoPulseApplication : Application() {
+
+    companion object {
+        private const val TAG = "GlucoPulseApplication"
+    }
 
     lateinit var database: AppDatabase
         private set
@@ -18,6 +25,20 @@ class GlucoPulseApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                val options = FirebaseOptions.Builder()
+                    .setApplicationId("1:462085041611:android:497d8edd20096286a99a4e")
+                    .setApiKey("AIzaSyDYPvoQg1H0LlQrif9A6jHozk_EsdWajuQ")
+                    .setProjectId("gen-lang-client-0800912831")
+                    .build()
+                FirebaseApp.initializeApp(this, options)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize Firebase in Application onCreate", e)
+            runCatching { FirebaseApp.initializeApp(this) }
+        }
+
         database = AppDatabase.getInstance(this)
         preferences = TherapyPreferences(this)
         repository = GlucoPulseRepository(

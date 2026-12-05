@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/glucose_pulse_icon_1796326077451"
+        android:drawable="@drawable/gluco_pulse_icon_1796478924982"
         android:gravity="center" />
 </layer-list>

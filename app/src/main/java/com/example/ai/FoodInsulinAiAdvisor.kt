@@ -10,6 +10,7 @@ import com.example.data.PredictedGlucosePoint
 import com.example.data.TherapySettings
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -269,7 +270,17 @@ class FoodInsulinAiAdvisor {
         settings: TherapySettings
     ): MealAnalysisResult {
         if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+            try {
+                val options = FirebaseOptions.Builder()
+                    .setApplicationId("1:462085041611:android:497d8edd20096286a99a4e")
+                    .setApiKey("AIzaSyDYPvoQg1H0LlQrif9A6jHozk_EsdWajuQ")
+                    .setProjectId("gen-lang-client-0800912831")
+                    .build()
+                FirebaseApp.initializeApp(context, options)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize Firebase with programmatic options", e)
+                runCatching { FirebaseApp.initializeApp(context) }
+            }
         }
         if (FirebaseApp.getApps(context).isEmpty()) {
             throw IllegalStateException(
