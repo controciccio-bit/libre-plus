@@ -271,15 +271,19 @@ class FoodInsulinAiAdvisor {
     ): MealAnalysisResult {
         if (FirebaseApp.getApps(context).isEmpty()) {
             try {
-                val options = FirebaseOptions.Builder()
-                    .setApplicationId("1:462085041611:android:497d8edd20096286a99a4e")
-                    .setApiKey("AIzaSyDYPvoQg1H0LlQrif9A6jHozk_EsdWajuQ")
-                    .setProjectId("gen-lang-client-0800912831")
-                    .build()
-                FirebaseApp.initializeApp(context, options)
+                val initialized = FirebaseApp.initializeApp(context)
+                if (initialized == null && FirebaseApp.getApps(context).isEmpty()) {
+                    val options = FirebaseOptions.Builder()
+                        .setApplicationId("1:462085041611:android:497d8edd20096286a99a4e")
+                        .setApiKey("AIzaSyDYPvoQg1H0LlQrif9A6jHozk_EsdWajuQ")
+                        .setGcmSenderId("462085041611")
+                        .setProjectId("gen-lang-client-0800912831")
+                        .setStorageBucket("gen-lang-client-0800912831.firebasestorage.app")
+                        .build()
+                    FirebaseApp.initializeApp(context, options)
+                }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to initialize Firebase with programmatic options", e)
-                runCatching { FirebaseApp.initializeApp(context) }
+                Log.e(TAG, "Failed to initialize Firebase", e)
             }
         }
         if (FirebaseApp.getApps(context).isEmpty()) {

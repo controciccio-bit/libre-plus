@@ -122,6 +122,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureAppCheck(this, intent)
+    }
+
     private fun shareCsvContent(csv: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"

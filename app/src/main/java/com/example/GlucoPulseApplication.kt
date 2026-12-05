@@ -27,16 +27,20 @@ class GlucoPulseApplication : Application() {
         super.onCreate()
         try {
             if (FirebaseApp.getApps(this).isEmpty()) {
-                val options = FirebaseOptions.Builder()
-                    .setApplicationId("1:462085041611:android:497d8edd20096286a99a4e")
-                    .setApiKey("AIzaSyDYPvoQg1H0LlQrif9A6jHozk_EsdWajuQ")
-                    .setProjectId("gen-lang-client-0800912831")
-                    .build()
-                FirebaseApp.initializeApp(this, options)
+                val initialized = FirebaseApp.initializeApp(this)
+                if (initialized == null && FirebaseApp.getApps(this).isEmpty()) {
+                    val options = FirebaseOptions.Builder()
+                        .setApplicationId("1:462085041611:android:497d8edd20096286a99a4e")
+                        .setApiKey("AIzaSyDYPvoQg1H0LlQrif9A6jHozk_EsdWajuQ")
+                        .setGcmSenderId("462085041611")
+                        .setProjectId("gen-lang-client-0800912831")
+                        .setStorageBucket("gen-lang-client-0800912831.firebasestorage.app")
+                        .build()
+                    FirebaseApp.initializeApp(this, options)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize Firebase in Application onCreate", e)
-            runCatching { FirebaseApp.initializeApp(this) }
         }
 
         database = AppDatabase.getInstance(this)
