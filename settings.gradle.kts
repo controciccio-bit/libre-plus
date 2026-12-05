@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "LibrePulse"
+rootProject.name = "GlucoPulse"
 
 include(":app")

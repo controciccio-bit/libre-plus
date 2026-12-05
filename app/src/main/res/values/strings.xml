@@ -1,29 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LibrePulse</string>
-    <string name="notification_listener_label">Lettore Locale FreeStyle (LibrePulse)</string>
+    <string name="app_name">GlucoPulse</string>
 
     <!-- Navigazione -->
-    <string name="nav_dashboard">Glicemia</string>
-    <string name="nav_history">Storico</string>
-    <string name="nav_settings">Impostazioni</string>
-
-    <!-- Canali Notifica -->
-    <string name="channel_live_name">Glicemia in tempo reale</string>
-    <string name="channel_live_desc">Mostra la glicemia su schermo bloccato e barra di stato.</string>
-    <string name="channel_alert_name">Allarmi glicemia</string>
-    <string name="channel_alert_desc">Avvisi immediati su schermo bloccato per valori fuori soglia.</string>
-
-    <!-- Azioni Notifica -->
-    <string name="notif_action_refresh">Aggiorna</string>
-    <string name="notif_action_silence">Silenzia 30m</string>
-    <string name="notif_waiting_title">In attesa di lettura FreeStyle</string>
-    <string name="notif_waiting_body">Quando FreeStyle LibreLink invia un aggiornamento o avvisi, il valore apparirà qui e sullo schermo bloccato.</string>
-
-    <!-- Etichette UI -->
-    <string name="status_in_range">Nel target</string>
-    <string name="status_high">Glicemia alta</string>
-    <string name="status_low">Glicemia bassa</string>
-    <string name="status_critical_low">Ipoglicemia critica</string>
-    <string name="status_critical_high">Iperglicemia elevata</string>
+    <string name="nav_scanner">Analizza</string>
+    <string name="nav_diary">Diario</string>
+    <string name="nav_settings">Parametri</string>
 </resources>

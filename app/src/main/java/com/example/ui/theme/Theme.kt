@@ -72,7 +72,7 @@ private val DarkColorScheme = darkColorScheme(
     onError = Color(0xFF2E0808)
 )
 
-private val LibrePulseShapes = Shapes(
+private val GlucoPulseShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(24.dp),
@@ -80,7 +80,7 @@ private val LibrePulseShapes = Shapes(
 )
 
 @Composable
-fun LibrePulseTheme(
+fun GlucoPulseTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
@@ -111,7 +111,7 @@ fun LibrePulseTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = LibrePulseTypography,
-            shapes = LibrePulseShapes,
+            shapes = GlucoPulseShapes,
             content = content
         )
     }

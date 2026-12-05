@@ -1,73 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Rete per sincronizzazione opzionale LibreLinkUp -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Notifiche su schermo bloccato e sbloccato (Android 13+) -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- Foreground service per monitoraggio locale continuo -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-
-    <!-- Lettura locale NFC per sensori FreeStyle Libre / Libre 2 -->
-    <uses-permission android:name="android.permission.NFC" />
     <uses-feature
-        android:name="android.hardware.nfc"
+        android:name="android.hardware.camera"
         android:required="false" />
-
-    <!-- Scansione locale Bluetooth Low Energy (Libre 2 BLE) -->
-    <uses-permission
-        android:name="android.permission.BLUETOOTH"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_ADMIN"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.ACCESS_COARSE_LOCATION"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation"
-        tools:targetApi="s" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-feature
-        android:name="android.hardware.bluetooth_le"
-        android:required="false" />
-
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- Dichiarazione esplicita delle app FreeStyle / CGM installate sullo stesso telefono -->
-    <queries>
-        <package android:name="com.freestylelibre.app.it" />
-        <package android:name="com.freestylelibre.app.eu" />
-        <package android:name="com.freestylelibre.app.de" />
-        <package android:name="com.freestylelibre.app.fr" />
-        <package android:name="com.freestylelibre.app.es" />
-        <package android:name="com.freestylelibre.app.uk" />
-        <package android:name="com.freestylelibre.app.nl" />
-        <package android:name="com.freestylelibre.app.us" />
-        <package android:name="com.freestylelibre3.app.it" />
-        <package android:name="com.freestylelibre3.app.eu" />
-        <package android:name="com.freestylelibre3.app.us" />
-        <package android:name="com.librelink.app" />
-        <package android:name="com.abbottdiabetescare.freestylelibre" />
-        <package android:name="org.librelinkup.app" />
-        <package android:name="com.abbott.librelinkup" />
-        <package android:name="tk.glucodata" />
-        <package android:name="com.eveningoutpost.dexdrip" />
-    </queries>
 
     <application
-        android:name=".LibrePulseApplication"
+        android:name=".GlucoPulseApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -89,48 +32,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Servizio di ascolto notifiche locali da FreeStyle LibreLink 2 -->
-        <service
-            android:name=".libre.LibreNotificationListenerService"
-            android:exported="true"
-            android:label="@string/notification_listener_label"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
-        <!-- Servizio in primo piano per notifica persistente su schermo bloccato e sbloccato -->
-        <service
-            android:name=".notification.GlucoseMonitorService"
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
-            android:foregroundServiceType="dataSync|connectedDevice" />
-
-        <!-- Ricevitore locale broadcast da LibreLink / app compatibili sullo stesso dispositivo -->
-        <receiver
-            android:name=".libre.LibreLocalBroadcastReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.librelink.app.ThirdPartyIntegration.GLUCOSE_READING" />
-                <action android:name="com.eveningoutpost.dexdrip.BgEstimate" />
-                <action android:name="glucodata.glucodatahandler.DATA" />
-                <action android:name="com.freestylelibre.app.GLUCOSE_UPDATE" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Ripristino automatico del monitoraggio dopo il riavvio -->
-        <receiver
-            android:name=".libre.BootCompletedReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Polling periodico LibreLinkUp -->
-        <receiver
-            android:name=".libre.LluPollReceiver"
-            android:exported="false" />
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

@@ -2,14 +2,14 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,12 +18,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MonitorHeart
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.MonitorHeart
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,36 +38,37 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ai.ImageBitmapHelper
 import com.example.ai.configureAppCheck
-import com.example.libre.LibreNfcReader
 import com.example.ui.MainViewModel
-import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.HistoryScreen
-import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.LibrePulseTheme
+import com.example.ui.screens.DiaryScreen
+import com.example.ui.screens.ParametersScreen
+import com.example.ui.screens.ScannerScreen
+import com.example.ui.theme.GlucoPulseTheme
 
 object NavRoutes {
-    const val ROUTE_DASHBOARD = "dashboard"
-    const val ROUTE_HISTORY = "history"
-    const val ROUTE_SETTINGS = "settings"
+    const val ROUTE_SCANNER = "scanner"
+    const val ROUTE_DIARY = "diary"
+    const val ROUTE_PARAMETERS = "parameters"
 }
 
 private data class NavDestination(
@@ -80,166 +81,132 @@ private data class NavDestination(
 
 private val appDestinations = listOf(
     NavDestination(
-        route = NavRoutes.ROUTE_DASHBOARD,
-        labelRes = R.string.nav_dashboard,
-        selectedIcon = Icons.Filled.MonitorHeart,
-        unselectedIcon = Icons.Outlined.MonitorHeart,
-        testTag = "nav_dashboard"
+        route = NavRoutes.ROUTE_SCANNER,
+        labelRes = R.string.nav_scanner,
+        selectedIcon = Icons.Filled.CameraAlt,
+        unselectedIcon = Icons.Outlined.CameraAlt,
+        testTag = "nav_scanner"
     ),
     NavDestination(
-        route = NavRoutes.ROUTE_HISTORY,
-        labelRes = R.string.nav_history,
-        selectedIcon = Icons.Filled.History,
-        unselectedIcon = Icons.Outlined.History,
-        testTag = "nav_history"
+        route = NavRoutes.ROUTE_DIARY,
+        labelRes = R.string.nav_diary,
+        selectedIcon = Icons.Filled.Book,
+        unselectedIcon = Icons.Outlined.Book,
+        testTag = "nav_diary"
     ),
     NavDestination(
-        route = NavRoutes.ROUTE_SETTINGS,
+        route = NavRoutes.ROUTE_PARAMETERS,
         labelRes = R.string.nav_settings,
-        selectedIcon = Icons.Filled.Settings,
-        unselectedIcon = Icons.Outlined.Settings,
-        testTag = "nav_settings"
+        selectedIcon = Icons.Filled.Tune,
+        unselectedIcon = Icons.Outlined.Tune,
+        testTag = "nav_parameters"
     )
 )
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
-    private lateinit var nfcReader: LibreNfcReader
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
 
-        nfcReader = LibreNfcReader { result ->
-            runOnUiThread {
-                viewModel.handleNfcResult(result)
-            }
-        }
-
         setContent {
-            LibrePulseTheme {
-                LibrePulseAppRoot(
+            GlucoPulseTheme {
+                GlucoPulseAppRoot(
                     viewModel = viewModel,
-                    onOpenListenerSettings = { openNotificationListenerSettings() },
-                    onOpenAppNotificationSettings = { openAppNotificationSettings() },
                     onShareCsv = { csv -> shareCsvContent(csv) }
                 )
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::nfcReader.isInitialized) {
-            nfcReader.enableReaderMode(this)
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        if (::nfcReader.isInitialized) {
-            nfcReader.disableReaderMode(this)
-        }
-    }
-
-    private fun openNotificationListenerSettings() {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-        runCatching { startActivity(intent) }
-    }
-
-    private fun openAppNotificationSettings() {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-            }
-        } else {
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", packageName, null)
-            }
-        }
-        runCatching { startActivity(intent) }
-    }
-
     private fun shareCsvContent(csv: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"
-            putExtra(Intent.EXTRA_SUBJECT, "LibrePulse Storico Glicemia")
+            putExtra(Intent.EXTRA_SUBJECT, "GlucoPulse Diario Pasti")
             putExtra(Intent.EXTRA_TEXT, csv)
         }
-        startActivity(Intent.createChooser(intent, "Esporta letture"))
+        startActivity(Intent.createChooser(intent, "Esporta diario"))
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibrePulseAppRoot(
+private fun GlucoPulseAppRoot(
     viewModel: MainViewModel,
-    onOpenListenerSettings: () -> Unit,
-    onOpenAppNotificationSettings: () -> Unit,
     onShareCsv: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: NavRoutes.ROUTE_DASHBOARD
+    val currentRoute = backStackEntry?.destination?.route ?: NavRoutes.ROUTE_SCANNER
     val snackbarHostState = remember { SnackbarHostState() }
-    val lifecycleOwner = LocalLifecycleOwner.current
 
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capturedUri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && capturedUri != null) {
+            viewModel.onPhotoSelected(capturedUri, fromCamera = true)
+        }
+    }
+
+    val launchCameraCapture: () -> Unit = {
+        runCatching {
+            val photoFile = ImageBitmapHelper.createTempPhotoFile(context)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure {
+            pendingCameraUri = null
+            viewModel.showMessage("Fotocamera non disponibile su questo dispositivo.")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        viewModel.refreshSystemStatus()
         if (granted) {
-            viewModel.setServiceActive(true)
-        }
-    }
-
-    val blePermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        viewModel.refreshSystemStatus()
-        if (results.values.any { it }) {
-            viewModel.startBleScan()
-        }
-    }
-
-    val requestNotifications: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            launchCameraCapture()
         } else {
-            onOpenAppNotificationSettings()
+            viewModel.showMessage("Permesso fotocamera negato. Puoi comunque usare la Galleria o descrivere il pasto.")
         }
     }
 
-    val requestBleAndScan: () -> Unit = {
-        if (!uiState.hasBlePermissions) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blePermissionsLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.BLUETOOTH_SCAN,
-                        Manifest.permission.BLUETOOTH_CONNECT
-                    )
-                )
-            } else {
-                blePermissionsLauncher.launch(
-                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-                )
-            }
+    val pickPhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onPhotoSelected(uri, fromCamera = false)
+        }
+    }
+
+    val requestCameraAndCapture: () -> Unit = {
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            launchCameraCapture()
         } else {
-            viewModel.startBleScan()
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshSystemStatus()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    val openPhotoPicker: () -> Unit = {
+        pickPhotoLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
     }
 
     LaunchedEffect(uiState.snackbarMessage) {
@@ -252,7 +219,7 @@ private fun LibrePulseAppRoot(
     val navigateSingleTop: (String) -> Unit = { route ->
         if (currentRoute != route) {
             navController.navigate(route) {
-                popUpTo(NavRoutes.ROUTE_DASHBOARD) { saveState = true }
+                popUpTo(NavRoutes.ROUTE_SCANNER) { saveState = true }
                 launchSingleTop = true
                 restoreState = true
             }
@@ -329,51 +296,57 @@ private fun LibrePulseAppRoot(
 
                 NavHost(
                     navController = navController,
-                    startDestination = NavRoutes.ROUTE_DASHBOARD,
+                    startDestination = NavRoutes.ROUTE_SCANNER,
                     modifier = Modifier.weight(1f)
                 ) {
-                    composable(NavRoutes.ROUTE_DASHBOARD) {
-                        DashboardScreen(
+                    composable(NavRoutes.ROUTE_SCANNER) {
+                        ScannerScreen(
                             uiState = uiState,
-                            onToggleService = viewModel::setServiceActive,
-                            onToggleLockscreenVisibility = viewModel::setPublicLockscreenEnabled,
-                            onRefreshNotification = viewModel::refreshNotificationNow,
-                            onRequestNotificationPermission = requestNotifications,
-                            onOpenListenerSettings = onOpenListenerSettings,
-                            onOpenInstalledLibreApp = viewModel::openInstalledLibreApp,
-                            onSelectChartRange = viewModel::setChartRangeHours,
-                            onAddInsulinNote = viewModel::addInsulinNote,
-                            onDeleteInsulinNote = viewModel::deleteInsulinNote,
-                            onCalculateInsulinWithAi = viewModel::calculateInsulinWithAi
+                            onTakePhotoClick = requestCameraAndCapture,
+                            onPickPhotoClick = openPhotoPicker,
+                            onClearPhoto = viewModel::clearSelectedPhoto,
+                            onAnalyzeMeal = viewModel::analyzeMeal,
+                            onSaveMealLog = { title, summary, carbs, units, cat, glucose, note ->
+                                viewModel.saveMealLog(
+                                    title = title,
+                                    recognizedItemsSummary = summary,
+                                    estimatedCarbsGrams = carbs,
+                                    insulinUnits = units,
+                                    category = cat,
+                                    glucoseRaw = glucose,
+                                    note = note,
+                                    clearAnalysisAfterSave = true
+                                )
+                            },
+                            onOpenParametersTab = { navigateSingleTop(NavRoutes.ROUTE_PARAMETERS) }
                         )
                     }
 
-                    composable(NavRoutes.ROUTE_HISTORY) {
-                        HistoryScreen(
+                    composable(NavRoutes.ROUTE_DIARY) {
+                        DiaryScreen(
                             uiState = uiState,
-                            onDeleteReading = viewModel::deleteReading,
-                            onClearAll = viewModel::clearAllReadings,
+                            onAddManualLog = { title, carbs, units, cat, glucose, note ->
+                                viewModel.saveMealLog(
+                                    title = title,
+                                    recognizedItemsSummary = "",
+                                    estimatedCarbsGrams = carbs,
+                                    insulinUnits = units,
+                                    category = cat,
+                                    glucoseRaw = glucose,
+                                    note = note,
+                                    clearAnalysisAfterSave = false
+                                )
+                            },
+                            onDeleteLog = viewModel::deleteLog,
+                            onClearAll = viewModel::clearAllLogs,
                             onExportCsv = onShareCsv
                         )
                     }
 
-                    composable(NavRoutes.ROUTE_SETTINGS) {
-                        SettingsScreen(
+                    composable(NavRoutes.ROUTE_PARAMETERS) {
+                        ParametersScreen(
                             uiState = uiState,
-                            onSetUnit = viewModel::setUnit,
-                            onSetThresholds = viewModel::setThresholds,
-                            onSetPublicLockscreen = viewModel::setPublicLockscreenEnabled,
-                            onSetServiceActive = viewModel::setServiceActive,
-                            onSetAlertsEnabled = viewModel::setAlertsEnabled,
-                            onSetDynamicIcon = viewModel::setDynamicStatusBarIcon,
-                            onSilence30Min = viewModel::silenceAlertsFor30Minutes,
-                            onRequestNotificationPermission = requestNotifications,
-                            onOpenListenerSettings = onOpenListenerSettings,
-                            onOpenAppNotificationSettings = onOpenAppNotificationSettings,
-                            onRequestBlePermissionsAndScan = requestBleAndScan,
-                            onStopBleScan = viewModel::stopBleScan,
-                            onSaveLluCredentials = viewModel::saveLluCredentials,
-                            onSyncLluNow = viewModel::syncLluNow
+                            onSaveParameters = viewModel::saveTherapyParameters
                         )
                     }
                 }
