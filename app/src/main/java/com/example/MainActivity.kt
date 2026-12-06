@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Tune
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -60,6 +62,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.configureAppCheck
 import com.example.ui.MainViewModel
+import com.example.ui.components.AppGuideDialog
 import com.example.ui.screens.DiaryScreen
 import com.example.ui.screens.ParametersScreen
 import com.example.ui.screens.ScannerScreen
@@ -152,6 +155,7 @@ private fun GlucoPulseAppRoot(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var showGuideDialog by remember { mutableStateOf(false) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -245,6 +249,17 @@ private fun GlucoPulseAppRoot(
                             text = stringResource(id = R.string.app_name),
                             fontWeight = FontWeight.Bold
                         )
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { showGuideDialog = true },
+                            modifier = Modifier.testTag("help_guide_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                contentDescription = stringResource(id = R.string.guide_button_cd)
+                            )
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background
@@ -357,6 +372,10 @@ private fun GlucoPulseAppRoot(
                     }
                 }
             }
+        }
+
+        if (showGuideDialog) {
+            AppGuideDialog(onDismiss = { showGuideDialog = false })
         }
     }
 }

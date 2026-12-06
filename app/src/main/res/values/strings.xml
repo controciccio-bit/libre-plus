@@ -6,4 +6,20 @@
     <string name="nav_scanner">Analizza</string>
     <string name="nav_diary">Diario</string>
     <string name="nav_settings">Parametri</string>
+
+    <!-- Guida rapida -->
+    <string name="guide_button_cd">Istruzioni dell\'app</string>
+    <string name="guide_close_cd">Chiudi istruzioni</string>
+    <string name="guide_title">Come usare GlucoPulse</string>
+    <string name="guide_subtitle">Guida rapida in 4 passaggi</string>
+    <string name="guide_step1_title">Imposta i tuoi Parametri</string>
+    <string name="guide_step1_body">Al primo avvio apri la scheda Parametri e inserisci i valori del tuo piano terapeutico: Rapporto Insulina/Carboidrati (I:C), Fattore di Correzione, Glicemia Target, arrotondamento penna (0.5 U o 1.0 U) e unità (mg/dL o mmol/L).</string>
+    <string name="guide_step2_title">Fotografa o descrivi il pasto</string>
+    <string name="guide_step2_body">Nella scheda Analizza scatta una foto del piatto, scegli un\'immagine dalla galleria oppure scrivi cosa mangi (es. \"80 g di pasta al pomodoro\"). Inserisci facoltativamente la glicemia attuale e una nota (sport, attività), poi premi Analizza Carboidrati e Insulina.</string>
+    <string name="guide_step3_title">Leggi stima e curva glicemica</string>
+    <string name="guide_step3_body">Controlla gli alimenti riconosciuti, i grammi di carboidrati (CHO), le unità suggerite (pasto + eventuale correzione) e il grafico della curva glicemica prevista fino a 180 minuti. Puoi modificare la dose e toccare Salva nel Diario.</string>
+    <string name="guide_step4_title">Consulta il Diario ed esporta</string>
+    <string name="guide_step4_body">Nella scheda Diario trovi il riepilogo di oggi e lo storico completo. L\'app verifica automaticamente i boli delle ultime 5 ore per segnalarti eventuale insulina attiva residua, e ti consente di aggiungere voci manuali o esportare in CSV.</string>
+    <string name="guide_medical_disclaimer">Avviso importante: GlucoPulse fornisce stime orientative a scopo educativo e non sostituisce in alcun modo il parere del diabetologo né un dispositivo medico certificato.</string>
+    <string name="guide_got_it">Ho capito</string>
 </resources>
