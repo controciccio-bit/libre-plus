@@ -99,7 +99,7 @@ class FoodInsulinAiAdvisor {
         private const val PLACEHOLDER_API_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
         private const val PLACEHOLDER_PROXY_URL = "GEMINI_PROXY_URL_DEFAULT_VALUE"
         private const val PLACEHOLDER_PROXY_TOKEN = "GEMINI_PROXY_TOKEN_DEFAULT_VALUE"
-        private const val PROXY_TIMEOUT_MS = 45_000L
+        private const val PROXY_TIMEOUT_MS = 75_000L
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -440,6 +440,37 @@ class FoodInsulinAiAdvisor {
         )
     }
 
+    suspend fun warmUpProxyIfNeeded(settings: TherapySettings) {
+        val connection = resolveConnectionConfig(
+            customProxyUrl = settings.customProxyUrl,
+            customProxyToken = settings.customProxyToken,
+            customApiKey = settings.customGeminiApiKey
+        )
+        if (connection.source != AiConnectionSource.CUSTOM_PROXY &&
+            connection.source != AiConnectionSource.BUILD_PROXY
+        ) {
+            return
+        }
+        val lower = connection.proxyUrl.lowercase(Locale.ROOT)
+        if (!lower.startsWith("https://")) return
+
+        withContext(Dispatchers.IO) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("${connection.proxyUrl}/health").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 20_000
+                    readTimeout = 20_000
+                }
+                conn.responseCode
+            } catch (_: Exception) {
+                // Best-effort cold-start wake-up ping; ignore errors here
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
     private suspend fun analyzeViaProxy(
         proxyUrl: String,
         proxyToken: String,
@@ -452,7 +483,7 @@ class FoodInsulinAiAdvisor {
             lower.startsWith("http://10.0.2.2")
         if (!lower.startsWith("https://") && !isLocalDevHost) {
             throw IllegalArgumentException(
-                "L'URL del proxy deve iniziare con https:// (es. https://glucopulse-proxy-xxx.a.run.app)."
+                "L'URL del proxy deve iniziare con https:// (es. https://libre-plus.onrender.com)."
             )
         }
 
@@ -469,7 +500,7 @@ class FoodInsulinAiAdvisor {
                 val endpoint = URL("$proxyUrl/analyze-meal")
                 val conn = (endpoint.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 15_000
+                    connectTimeout = 25_000
                     readTimeout = PROXY_TIMEOUT_MS.toInt()
                     doInput = true
                     doOutput = true

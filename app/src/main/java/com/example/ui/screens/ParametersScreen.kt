@@ -209,7 +209,11 @@ fun ParametersScreen(
                         }
 
                         Text(
-                            text = "Soluzione fissa senza inserire chiavi nell'app: collega l'URL HTTPS del tuo proxy (es. Cloud Run) dove risiede al sicuro la tua GEMINI_API_KEY.",
+                            text = if (activeConnection.source == AiConnectionSource.BUILD_PROXY) {
+                                "Proxy preconfigurato attivo su: ${activeConnection.proxyUrl}. Puoi lasciare i campi vuoti oppure inserire un altro URL/token personale."
+                            } else {
+                                "Soluzione fissa senza inserire chiavi nell'app: collega l'URL HTTPS del tuo proxy dove risiede al sicuro la tua GEMINI_API_KEY."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -217,8 +221,8 @@ fun ParametersScreen(
                         OutlinedTextField(
                             value = proxyUrlText,
                             onValueChange = { proxyUrlText = it },
-                            label = { Text("URL Proxy HTTPS") },
-                            placeholder = { Text("https://glucopulse-proxy-xxx.a.run.app") },
+                            label = { Text("URL Proxy HTTPS (opzionale se già attivo)") },
+                            placeholder = { Text("https://libre-plus.onrender.com") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Uri,

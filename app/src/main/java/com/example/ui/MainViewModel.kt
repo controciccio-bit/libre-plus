@@ -44,6 +44,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val aiAdvisor by lazy { FoodInsulinAiAdvisor() }
 
+    init {
+        viewModelScope.launch {
+            runCatching {
+                val settings = repository.preferences.getCurrentSettings()
+                aiAdvisor.warmUpProxyIfNeeded(settings)
+            }
+        }
+    }
+
     private val _selectedPhotoBitmap = MutableStateFlow<Bitmap?>(null)
     private val _selectedFromCamera = MutableStateFlow(false)
     private val _analysisState = MutableStateFlow<MealAnalysisUiState>(MealAnalysisUiState.Idle)

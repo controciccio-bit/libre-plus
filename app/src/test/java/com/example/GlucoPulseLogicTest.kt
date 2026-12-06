@@ -122,5 +122,13 @@ class GlucoPulseLogicTest {
         assertEquals(AiConnectionSource.CUSTOM_PROXY, proxyConfig.source)
         assertEquals("https://my-proxy.a.run.app", proxyConfig.proxyUrl)
         assertEquals("secret-tok", proxyConfig.proxyToken)
+
+        val defaultBuildConfig = FoodInsulinAiAdvisor.resolveConnectionConfig(
+            customProxyUrl = "",
+            customProxyToken = "",
+            customApiKey = ""
+        )
+        assertEquals(AiConnectionSource.BUILD_PROXY, defaultBuildConfig.source)
+        assertEquals("https://libre-plus.onrender.com", defaultBuildConfig.proxyUrl)
     }
 }
