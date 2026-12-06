@@ -17,29 +17,42 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.BolusCalculator
+import com.example.data.DiaryTimestampHelper
 import com.example.data.DoseCategory
 import com.example.data.MealLogEntity
 import com.example.ui.GlucoUiState
@@ -68,7 +82,8 @@ fun DiaryScreen(
         insulinUnits: Double,
         category: DoseCategory,
         glucoseRaw: String,
-        note: String
+        note: String,
+        timestampMillis: Long
     ) -> Unit,
     onDeleteLog: (Long) -> Unit,
     onClearAll: () -> Unit,
@@ -334,8 +349,8 @@ fun DiaryScreen(
         ManualMealLogDialog(
             glucoseUnitLabel = uiState.settings.glucoseUnit.unitLabel,
             onDismiss = { showManualDialog = false },
-            onConfirm = { title, carbs, units, cat, glucose, note ->
-                onAddManualLog(title, carbs, units, cat, glucose, note)
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis ->
+                onAddManualLog(title, carbs, units, cat, glucose, note, timestampMillis)
                 showManualDialog = false
             }
         )
@@ -365,7 +380,7 @@ fun DiaryScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ManualMealLogDialog(
     glucoseUnitLabel: String,
@@ -376,9 +391,15 @@ private fun ManualMealLogDialog(
         insulinUnits: Double,
         category: DoseCategory,
         glucoseRaw: String,
-        note: String
+        note: String,
+        timestampMillis: Long
     ) -> Unit
 ) {
+    val initialCal = remember { Calendar.getInstance() }
+    val todayUtcMidnight = remember {
+        DiaryTimestampHelper.localTimestampToUtcMidnight(initialCal.timeInMillis)
+    }
+
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(DoseCategory.MEAL_BOLUS) }
     var carbsText by remember { mutableStateOf("") }
@@ -386,11 +407,37 @@ private fun ManualMealLogDialog(
     var glucoseText by remember { mutableStateOf("") }
     var noteText by remember { mutableStateOf("") }
 
+    var selectedDateUtcMillis by remember { mutableLongStateOf(todayUtcMidnight) }
+    var selectedHour by remember { mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY)) }
+    var selectedMinute by remember { mutableIntStateOf(initialCal.get(Calendar.MINUTE)) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+
+    val mergedTimestampMillis = remember(selectedDateUtcMillis, selectedHour, selectedMinute) {
+        DiaryTimestampHelper.mergeUtcDateAndLocalTime(
+            utcDateMillis = selectedDateUtcMillis,
+            hourOfDay = selectedHour,
+            minute = selectedMinute
+        )
+    }
+    val isFutureTimestamp = mergedTimestampMillis > System.currentTimeMillis() + 60_000L
+
+    val dateFormatter = remember { SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()) }
+    val formattedDate = remember(mergedTimestampMillis) {
+        dateFormatter.format(Date(mergedTimestampMillis))
+    }
+    val formattedTime = remember(selectedHour, selectedMinute) {
+        String.format(Locale.getDefault(), "%02d:%02d", selectedHour, selectedMinute)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Nuova annotazione") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -443,15 +490,71 @@ private fun ManualMealLogDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Text(
+                    text = "Data e ora (anche passata)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { showDatePicker = true },
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .testTag("manual_log_date_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CalendarToday,
+                            contentDescription = "Seleziona data",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(formattedDate, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showTimePicker = true },
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .testTag("manual_log_time_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "Seleziona ora",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(formattedTime, maxLines = 1)
+                    }
+                }
+                if (isFutureTimestamp) {
+                    Text(
+                        text = "Seleziona una data e un'ora non future.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
+                enabled = !isFutureTimestamp,
                 onClick = {
                     val carbs = carbsText.toIntOrNull() ?: 0
                     val units = unitsText.replace(',', '.').toDoubleOrNull() ?: 0.0
-                    onConfirm(title, carbs, units, category, glucoseText, noteText)
-                }
+                    onConfirm(
+                        title,
+                        carbs,
+                        units,
+                        category,
+                        glucoseText,
+                        noteText,
+                        mergedTimestampMillis
+                    )
+                },
+                modifier = Modifier.testTag("manual_log_save_btn")
             ) {
                 Text("Salva")
             }
@@ -462,6 +565,68 @@ private fun ManualMealLogDialog(
             }
         }
     )
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedDateUtcMillis,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    return utcTimeMillis <= todayUtcMidnight
+                }
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { selectedDateUtcMillis = it }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Annulla")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showTimePicker) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = selectedHour,
+            initialMinute = selectedMinute,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("Seleziona orario") },
+            text = {
+                TimePicker(state = timePickerState)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedHour = timePickerState.hour
+                        selectedMinute = timePickerState.minute
+                        showTimePicker = false
+                    }
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) {
+                    Text("Annulla")
+                }
+            }
+        )
+    }
 }
 
 @Composable

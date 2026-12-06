@@ -1,6 +1,8 @@
 package com.example.data
 
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToInt
 
 enum class GlucoseUnit(val unitLabel: String) {
@@ -120,6 +122,39 @@ object GlycemicCurveEstimator {
             val value = (safeBaseline + estimatedPeakDelta * weights[idx]).roundToInt().coerceIn(40, 450)
             PredictedGlucosePoint(minutesAfterMeal = minutes, predictedGlucoseMgDl = value)
         }
+    }
+}
+
+object DiaryTimestampHelper {
+    fun localTimestampToUtcMidnight(localMillis: Long): Long {
+        val localCal = Calendar.getInstance().apply { timeInMillis = localMillis }
+        return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(Calendar.YEAR, localCal.get(Calendar.YEAR))
+            set(Calendar.MONTH, localCal.get(Calendar.MONTH))
+            set(Calendar.DAY_OF_MONTH, localCal.get(Calendar.DAY_OF_MONTH))
+        }.timeInMillis
+    }
+
+    fun mergeUtcDateAndLocalTime(
+        utcDateMillis: Long,
+        hourOfDay: Int,
+        minute: Int,
+        localTimeZone: TimeZone = TimeZone.getDefault()
+    ): Long {
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = utcDateMillis
+        }
+        return Calendar.getInstance(localTimeZone).apply {
+            clear()
+            set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+            set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+            set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
     }
 }
 

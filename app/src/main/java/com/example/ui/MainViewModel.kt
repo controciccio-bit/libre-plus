@@ -176,6 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         category: DoseCategory,
         glucoseRaw: String,
         note: String,
+        timestampMillis: Long = System.currentTimeMillis(),
         clearAnalysisAfterSave: Boolean = true
     ) {
         val currentSettings = uiState.value.settings
@@ -189,7 +190,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 category = category,
                 glucoseMgDl = glucoseMgDl,
                 usedCamera = _selectedFromCamera.value,
-                note = note
+                note = note,
+                timestampMillis = timestampMillis
             )
             if (clearAnalysisAfterSave) {
                 _analysisState.value = MealAnalysisUiState.Idle

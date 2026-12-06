@@ -3,6 +3,7 @@ package com.example
 import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.BolusCalculator
+import com.example.data.DiaryTimestampHelper
 import com.example.data.GlucoseUnit
 import com.example.data.GlycemicCurveEstimator
 import com.example.data.PenRoundingStep
@@ -11,6 +12,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class GlucoPulseLogicTest {
 
@@ -117,5 +120,29 @@ class GlucoPulseLogicTest {
         val defaultBuildConfig = FoodInsulinAiAdvisor.resolveConnectionConfig()
         assertEquals(AiConnectionSource.BUILD_PROXY, defaultBuildConfig.source)
         assertEquals("https://libre-plus.onrender.com", defaultBuildConfig.proxyUrl)
+    }
+
+    @Test
+    fun mergeUtcDateAndLocalTime_preservesSelectedCalendarDayAndHourMinute() {
+        val utcMidnight = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 4)
+        }.timeInMillis
+        val romeTz = TimeZone.getTimeZone("Europe/Rome")
+
+        val merged = DiaryTimestampHelper.mergeUtcDateAndLocalTime(
+            utcDateMillis = utcMidnight,
+            hourOfDay = 21,
+            minute = 35,
+            localTimeZone = romeTz
+        )
+
+        val resultCal = Calendar.getInstance(romeTz).apply { timeInMillis = merged }
+        assertEquals(2026, resultCal.get(Calendar.YEAR))
+        assertEquals(Calendar.DECEMBER, resultCal.get(Calendar.MONTH))
+        assertEquals(4, resultCal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(21, resultCal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(35, resultCal.get(Calendar.MINUTE))
+        assertEquals(0, resultCal.get(Calendar.SECOND))
     }
 }

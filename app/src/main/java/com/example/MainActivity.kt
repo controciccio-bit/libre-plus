@@ -346,7 +346,7 @@ private fun GlucoPulseAppRoot(
                     composable(NavRoutes.ROUTE_DIARY) {
                         DiaryScreen(
                             uiState = uiState,
-                            onAddManualLog = { title, carbs, units, cat, glucose, note ->
+                            onAddManualLog = { title, carbs, units, cat, glucose, note, timestampMillis ->
                                 viewModel.saveMealLog(
                                     title = title,
                                     recognizedItemsSummary = "",
@@ -355,6 +355,7 @@ private fun GlucoPulseAppRoot(
                                     category = cat,
                                     glucoseRaw = glucose,
                                     note = note,
+                                    timestampMillis = timestampMillis,
                                     clearAnalysisAfterSave = false
                                 )
                             },
