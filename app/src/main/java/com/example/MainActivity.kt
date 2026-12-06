@@ -352,9 +352,7 @@ private fun GlucoPulseAppRoot(
                     composable(NavRoutes.ROUTE_PARAMETERS) {
                         ParametersScreen(
                             uiState = uiState,
-                            onSaveParameters = viewModel::saveTherapyParameters,
-                            onSaveProxyConfig = viewModel::saveProxyConfig,
-                            onSaveGeminiApiKey = viewModel::saveGeminiApiKey
+                            onSaveParameters = viewModel::saveTherapyParameters
                         )
                     }
                 }

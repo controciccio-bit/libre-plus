@@ -107,27 +107,14 @@ class GlucoPulseLogicTest {
     }
 
     @Test
-    fun resolveConnectionConfig_prioritizesProxyAndNormalizesUrl() {
+    fun resolveConnectionConfig_usesFixedBuildProxyAndNormalizesUrl() {
         assertEquals(
             "https://my-proxy.a.run.app",
             FoodInsulinAiAdvisor.normalizeProxyUrl("  https://my-proxy.a.run.app/analyze-meal/  ")
         )
         assertEquals("", FoodInsulinAiAdvisor.normalizeProxyUrl("GEMINI_PROXY_URL_DEFAULT_VALUE"))
 
-        val proxyConfig = FoodInsulinAiAdvisor.resolveConnectionConfig(
-            customProxyUrl = "https://my-proxy.a.run.app/",
-            customProxyToken = "  secret-tok ",
-            customApiKey = "AIzaShouldBeLowerPriority"
-        )
-        assertEquals(AiConnectionSource.CUSTOM_PROXY, proxyConfig.source)
-        assertEquals("https://my-proxy.a.run.app", proxyConfig.proxyUrl)
-        assertEquals("secret-tok", proxyConfig.proxyToken)
-
-        val defaultBuildConfig = FoodInsulinAiAdvisor.resolveConnectionConfig(
-            customProxyUrl = "",
-            customProxyToken = "",
-            customApiKey = ""
-        )
+        val defaultBuildConfig = FoodInsulinAiAdvisor.resolveConnectionConfig()
         assertEquals(AiConnectionSource.BUILD_PROXY, defaultBuildConfig.source)
         assertEquals("https://libre-plus.onrender.com", defaultBuildConfig.proxyUrl)
     }

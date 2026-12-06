@@ -69,9 +69,7 @@ sealed interface MealAnalysisUiState {
 }
 
 enum class AiConnectionSource {
-    CUSTOM_PROXY,
     BUILD_PROXY,
-    CUSTOM_API_KEY,
     BUILD_API_KEY,
     FIREBASE_AI_LOGIC
 }
@@ -154,20 +152,7 @@ class FoodInsulinAiAdvisor {
             return buildKey.isNotEmpty()
         }
 
-        fun resolveConnectionConfig(
-            customProxyUrl: String,
-            customProxyToken: String,
-            customApiKey: String
-        ): AiConnectionConfig {
-            val cleanCustomProxy = normalizeProxyUrl(customProxyUrl)
-            if (cleanCustomProxy.isNotEmpty()) {
-                return AiConnectionConfig(
-                    source = AiConnectionSource.CUSTOM_PROXY,
-                    proxyUrl = cleanCustomProxy,
-                    proxyToken = normalizeSecretValue(customProxyToken, PLACEHOLDER_PROXY_TOKEN)
-                )
-            }
-
+        fun resolveConnectionConfig(): AiConnectionConfig {
             val buildProxy = runCatching { normalizeProxyUrl(BuildConfig.GEMINI_PROXY_URL) }.getOrDefault("")
             if (buildProxy.isNotEmpty()) {
                 val buildToken = runCatching {
@@ -177,14 +162,6 @@ class FoodInsulinAiAdvisor {
                     source = AiConnectionSource.BUILD_PROXY,
                     proxyUrl = buildProxy,
                     proxyToken = buildToken
-                )
-            }
-
-            val cleanCustomKey = normalizeSecretValue(customApiKey, PLACEHOLDER_API_KEY)
-            if (cleanCustomKey.isNotEmpty()) {
-                return AiConnectionConfig(
-                    source = AiConnectionSource.CUSTOM_API_KEY,
-                    apiKey = cleanCustomKey
                 )
             }
 
@@ -398,13 +375,9 @@ class FoodInsulinAiAdvisor {
             settings = settings
         )
 
-        val connection = resolveConnectionConfig(
-            customProxyUrl = settings.customProxyUrl,
-            customProxyToken = settings.customProxyToken,
-            customApiKey = settings.customGeminiApiKey
-        )
+        val connection = resolveConnectionConfig()
         val jsonString = when (connection.source) {
-            AiConnectionSource.CUSTOM_PROXY, AiConnectionSource.BUILD_PROXY -> {
+            AiConnectionSource.BUILD_PROXY -> {
                 analyzeViaProxy(
                     proxyUrl = connection.proxyUrl,
                     proxyToken = connection.proxyToken,
@@ -412,7 +385,7 @@ class FoodInsulinAiAdvisor {
                     promptText = promptText
                 )
             }
-            AiConnectionSource.CUSTOM_API_KEY, AiConnectionSource.BUILD_API_KEY -> {
+            AiConnectionSource.BUILD_API_KEY -> {
                 analyzeViaDirectGeminiApi(
                     apiKey = connection.apiKey,
                     photoBitmap = photoBitmap,
@@ -440,15 +413,9 @@ class FoodInsulinAiAdvisor {
         )
     }
 
-    suspend fun warmUpProxyIfNeeded(settings: TherapySettings) {
-        val connection = resolveConnectionConfig(
-            customProxyUrl = settings.customProxyUrl,
-            customProxyToken = settings.customProxyToken,
-            customApiKey = settings.customGeminiApiKey
-        )
-        if (connection.source != AiConnectionSource.CUSTOM_PROXY &&
-            connection.source != AiConnectionSource.BUILD_PROXY
-        ) {
+    suspend fun warmUpProxyIfNeeded() {
+        val connection = resolveConnectionConfig()
+        if (connection.source != AiConnectionSource.BUILD_PROXY) {
             return
         }
         val lower = connection.proxyUrl.lowercase(Locale.ROOT)
@@ -534,9 +501,9 @@ class FoodInsulinAiAdvisor {
                             JSONObject(body).optString("error").trim()
                         }.getOrDefault("")
                         val cleanErr = when (code) {
-                            401, 403 -> "Token del proxy non valido o mancante (HTTP $code). Verifica in Parametri."
-                            429 -> serverErr.ifBlank { "Troppe richieste al proxy. Riprova tra un minuto." }
-                            else -> serverErr.ifBlank { "Errore del server proxy (HTTP $code)." }
+                            401, 403 -> "Autorizzazione al servizio AI non riuscita (HTTP $code)."
+                            429 -> serverErr.ifBlank { "Troppe richieste al momento. Riprova tra un minuto." }
+                            else -> serverErr.ifBlank { "Servizio AI temporaneamente non disponibile (HTTP $code)." }
                         }
                         throw DirectApiHttpException(code, cleanErr)
                     }
@@ -651,13 +618,13 @@ class FoodInsulinAiAdvisor {
                 }.getOrDefault("")
                 val cleanErr = when (code) {
                     400 -> if ("api key" in apiErrorMessage.lowercase() || "key" in apiErrorMessage.lowercase()) {
-                        "Chiave Gemini API non valida. Controlla la chiave nella scheda Parametri."
+                        "Configurazione del servizio AI non valida."
                     } else {
                         apiErrorMessage.ifBlank { "Richiesta non valida (HTTP 400)." }
                     }
-                    401, 403 -> "Chiave Gemini API rifiutata o non autorizzata (HTTP $code). Verifica la chiave in Parametri."
-                    429 -> "Quota Gemini API esaurita temporaneamente (HTTP 429). Riprova tra poco."
-                    else -> apiErrorMessage.ifBlank { "Errore servizio Gemini (HTTP $code)." }
+                    401, 403 -> "Accesso al servizio AI non autorizzato (HTTP $code)."
+                    429 -> "Quota AI esaurita temporaneamente (HTTP 429). Riprova tra poco."
+                    else -> apiErrorMessage.ifBlank { "Errore servizio AI (HTTP $code)." }
                 }
                 throw DirectApiHttpException(code, cleanErr)
             }
@@ -825,7 +792,7 @@ class FoodInsulinAiAdvisor {
         }
         if (FirebaseApp.getApps(context).isEmpty()) {
             throw IllegalStateException(
-                "Inserisci la tua chiave Gemini API nella scheda Parametri per usare l'analisi AI."
+                "Servizio di analisi AI momentaneamente non disponibile."
             )
         }
 

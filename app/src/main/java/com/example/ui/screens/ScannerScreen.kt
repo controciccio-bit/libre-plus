@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Tune
@@ -400,13 +399,6 @@ fun ScannerScreen(
                 AnimatedVisibility(visible = uiState.analysisState is MealAnalysisUiState.Error) {
                     val errorState = uiState.analysisState as? MealAnalysisUiState.Error
                     if (errorState != null) {
-                        val lowerErr = errorState.message.lowercase()
-                        val showParamsAction = "parametri" in lowerErr ||
-                            "proxy" in lowerErr ||
-                            "api key" in lowerErr ||
-                            "app check" in lowerErr ||
-                            "chiave gemini" in lowerErr
-
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -414,30 +406,12 @@ fun ScannerScreen(
                                 .fillMaxWidth()
                                 .testTag("analysis_error_banner")
                         ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = errorState.message,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                                if (showParamsAction) {
-                                    OutlinedButton(
-                                        onClick = onOpenParametersTab,
-                                        modifier = Modifier.testTag("open_params_from_error_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Key,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Configura Proxy / Chiave AI")
-                                    }
-                                }
-                            }
+                            Text(
+                                text = errorState.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(16.dp)
+                            )
                         }
                     }
                 }

@@ -47,8 +47,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             runCatching {
-                val settings = repository.preferences.getCurrentSettings()
-                aiAdvisor.warmUpProxyIfNeeded(settings)
+                aiAdvisor.warmUpProxyIfNeeded()
             }
         }
     }
@@ -160,8 +159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val lower = rawMessage.lowercase()
                 val isAppCheckError = "app check" in lower || ("token" in lower && "invalid" in lower)
                 val friendlyMessage = if (isAppCheckError) {
-                    "Firebase App Check ha bloccato questa build.\n\n" +
-                        "Apri la scheda Parametri per collegare il tuo Server Proxy oppure inserire la tua Gemini API Key personale."
+                    "Servizio AI temporaneamente non disponibile. Riprova tra qualche secondo."
                 } else {
                     rawMessage
                 }
@@ -236,47 +234,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 glucoseUnit = glucoseUnit
             )
             _snackbarMessage.value = "Parametri salvati."
-        }
-    }
-
-    fun saveProxyConfig(proxyUrl: String, proxyToken: String) {
-        val normalized = FoodInsulinAiAdvisor.normalizeProxyUrl(proxyUrl)
-        if (normalized.isNotEmpty()) {
-            val lower = normalized.lowercase()
-            val validScheme = lower.startsWith("https://") ||
-                lower.startsWith("http://localhost") ||
-                lower.startsWith("http://127.0.0.1") ||
-                lower.startsWith("http://10.0.2.2")
-            if (!validScheme) {
-                _snackbarMessage.value = "L'URL del proxy deve iniziare con https://"
-                return
-            }
-        }
-        viewModelScope.launch {
-            repository.preferences.saveProxyConfig(normalized, proxyToken)
-            if (_analysisState.value is MealAnalysisUiState.Error) {
-                _analysisState.value = MealAnalysisUiState.Idle
-            }
-            _snackbarMessage.value = if (normalized.isEmpty()) {
-                "Server Proxy rimosso."
-            } else {
-                "Server Proxy salvato sul dispositivo."
-            }
-        }
-    }
-
-    fun saveGeminiApiKey(apiKey: String) {
-        viewModelScope.launch {
-            repository.preferences.saveGeminiApiKey(apiKey)
-            val clean = apiKey.trim()
-            if (_analysisState.value is MealAnalysisUiState.Error) {
-                _analysisState.value = MealAnalysisUiState.Idle
-            }
-            _snackbarMessage.value = if (clean.isEmpty()) {
-                "Chiave Gemini API rimossa."
-            } else {
-                "Chiave Gemini API salvata sul dispositivo."
-            }
         }
     }
 

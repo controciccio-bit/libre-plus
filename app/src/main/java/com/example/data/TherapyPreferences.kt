@@ -20,9 +20,6 @@ class TherapyPreferences(private val context: Context) {
         val CORRECTION_FACTOR = doublePreferencesKey("correction_factor_mgdl_per_u")
         val TARGET_GLUCOSE = intPreferencesKey("target_glucose_mgdl")
         val ROUNDING_STEP = stringPreferencesKey("rounding_step")
-        val GEMINI_API_KEY = stringPreferencesKey("custom_gemini_api_key")
-        val PROXY_URL = stringPreferencesKey("custom_gemini_proxy_url")
-        val PROXY_TOKEN = stringPreferencesKey("custom_gemini_proxy_token")
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -38,10 +35,7 @@ class TherapyPreferences(private val context: Context) {
             carbRatioGramsPerUnit = prefs[Keys.CARB_RATIO] ?: defaults.carbRatioGramsPerUnit,
             correctionFactorMgDlPerUnit = prefs[Keys.CORRECTION_FACTOR] ?: defaults.correctionFactorMgDlPerUnit,
             targetGlucoseMgDl = prefs[Keys.TARGET_GLUCOSE] ?: defaults.targetGlucoseMgDl,
-            roundingStep = step,
-            customGeminiApiKey = prefs[Keys.GEMINI_API_KEY].orEmpty(),
-            customProxyUrl = prefs[Keys.PROXY_URL].orEmpty(),
-            customProxyToken = prefs[Keys.PROXY_TOKEN].orEmpty()
+            roundingStep = step
         )
     }
 
@@ -68,35 +62,6 @@ class TherapyPreferences(private val context: Context) {
             it[Keys.TARGET_GLUCOSE] = targetGlucoseMgDl.coerceIn(70, 200)
             it[Keys.ROUNDING_STEP] = roundingStep.name
             it[Keys.GLUCOSE_UNIT] = glucoseUnit.name
-        }
-    }
-
-    suspend fun saveGeminiApiKey(apiKey: String) {
-        val cleaned = apiKey.trim()
-        context.therapyDataStore.edit { prefs ->
-            if (cleaned.isEmpty()) {
-                prefs.remove(Keys.GEMINI_API_KEY)
-            } else {
-                prefs[Keys.GEMINI_API_KEY] = cleaned
-            }
-        }
-    }
-
-    suspend fun saveProxyConfig(proxyUrl: String, proxyToken: String) {
-        val cleanUrl = proxyUrl.trim().trimEnd('/')
-        val cleanToken = proxyToken.trim()
-        context.therapyDataStore.edit { prefs ->
-            if (cleanUrl.isEmpty()) {
-                prefs.remove(Keys.PROXY_URL)
-                prefs.remove(Keys.PROXY_TOKEN)
-            } else {
-                prefs[Keys.PROXY_URL] = cleanUrl
-                if (cleanToken.isEmpty()) {
-                    prefs.remove(Keys.PROXY_TOKEN)
-                } else {
-                    prefs[Keys.PROXY_TOKEN] = cleanToken
-                }
-            }
         }
     }
 }

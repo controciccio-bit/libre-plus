@@ -25,10 +25,7 @@ data class TherapySettings(
     val carbRatioGramsPerUnit: Double = 10.0,
     val correctionFactorMgDlPerUnit: Double = 50.0,
     val targetGlucoseMgDl: Int = 110,
-    val roundingStep: PenRoundingStep = PenRoundingStep.HALF,
-    val customGeminiApiKey: String = "",
-    val customProxyUrl: String = "",
-    val customProxyToken: String = ""
+    val roundingStep: PenRoundingStep = PenRoundingStep.HALF
 )
 
 data class ReferenceBolusEstimate(

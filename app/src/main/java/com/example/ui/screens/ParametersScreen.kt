@@ -20,22 +20,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -50,11 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.ai.AiConnectionSource
-import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
 import com.example.data.PenRoundingStep
@@ -74,25 +63,10 @@ fun ParametersScreen(
         roundingStep: PenRoundingStep,
         glucoseUnit: GlucoseUnit
     ) -> Unit,
-    onSaveProxyConfig: (String, String) -> Unit,
-    onSaveGeminiApiKey: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val settings = uiState.settings
     val semantic = LocalGlucoseColors.current
-
-    var proxyUrlText by remember(settings.customProxyUrl) {
-        mutableStateOf(settings.customProxyUrl)
-    }
-    var proxyTokenText by remember(settings.customProxyToken) {
-        mutableStateOf(settings.customProxyToken)
-    }
-    var showProxyToken by remember { mutableStateOf(false) }
-
-    var apiKeyText by remember(settings.customGeminiApiKey) {
-        mutableStateOf(settings.customGeminiApiKey)
-    }
-    var showApiKey by remember { mutableStateOf(false) }
 
     var icRatioText by remember(settings.carbRatioGramsPerUnit) {
         mutableStateOf(formatDecimal(settings.carbRatioGramsPerUnit))
@@ -133,20 +107,6 @@ fun ParametersScreen(
         )
     }
 
-    val hasCustomProxy = settings.customProxyUrl.isNotBlank()
-    val hasCustomKey = settings.customGeminiApiKey.isNotBlank()
-    val activeConnection = remember(
-        settings.customProxyUrl,
-        settings.customProxyToken,
-        settings.customGeminiApiKey
-    ) {
-        FoodInsulinAiAdvisor.resolveConnectionConfig(
-            customProxyUrl = settings.customProxyUrl,
-            customProxyToken = settings.customProxyToken,
-            customApiKey = settings.customGeminiApiKey
-        )
-    }
-
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -158,237 +118,6 @@ fun ParametersScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
-                Card(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudQueue,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Server Proxy Gemini",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-
-                            val (badgeText, badgeBg, badgeFg) = when (activeConnection.source) {
-                                AiConnectionSource.CUSTOM_PROXY -> Triple("Attivo (Proxy)", semantic.inRangeContainer, semantic.inRange)
-                                AiConnectionSource.BUILD_PROXY -> Triple("Attivo (Proxy build)", semantic.inRangeContainer, semantic.inRange)
-                                AiConnectionSource.CUSTOM_API_KEY,
-                                AiConnectionSource.BUILD_API_KEY -> Triple("Usa API diretta", semantic.inRangeContainer, semantic.inRange)
-                                AiConnectionSource.FIREBASE_AI_LOGIC -> Triple("Firebase AI", semantic.highContainer, semantic.high)
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = badgeBg
-                            ) {
-                                Text(
-                                    text = badgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = badgeFg,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = if (activeConnection.source == AiConnectionSource.BUILD_PROXY) {
-                                "Proxy preconfigurato attivo su: ${activeConnection.proxyUrl}. Puoi lasciare i campi vuoti oppure inserire un altro URL/token personale."
-                            } else {
-                                "Soluzione fissa senza inserire chiavi nell'app: collega l'URL HTTPS del tuo proxy dove risiede al sicuro la tua GEMINI_API_KEY."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        OutlinedTextField(
-                            value = proxyUrlText,
-                            onValueChange = { proxyUrlText = it },
-                            label = { Text("URL Proxy HTTPS (opzionale se già attivo)") },
-                            placeholder = { Text("https://libre-plus.onrender.com") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Next
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("proxy_url_input")
-                        )
-
-                        OutlinedTextField(
-                            value = proxyTokenText,
-                            onValueChange = { proxyTokenText = it },
-                            label = { Text("Token Proxy (opzionale)") },
-                            placeholder = { Text("PROXY_APP_TOKEN configurato sul server") },
-                            singleLine = true,
-                            visualTransformation = if (showProxyToken) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showProxyToken = !showProxyToken }) {
-                                    Icon(
-                                        imageVector = if (showProxyToken) {
-                                            Icons.Filled.VisibilityOff
-                                        } else {
-                                            Icons.Filled.Visibility
-                                        },
-                                        contentDescription = if (showProxyToken) "Nascondi token" else "Mostra token"
-                                    )
-                                }
-                            },
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Ascii,
-                                imeAction = ImeAction.Done
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("proxy_token_input")
-                        )
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Button(
-                                onClick = { onSaveProxyConfig(proxyUrlText, proxyTokenText) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("save_proxy_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Salva Proxy")
-                            }
-
-                            if (hasCustomProxy || proxyUrlText.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        proxyUrlText = ""
-                                        proxyTokenText = ""
-                                        onSaveProxyConfig("", "")
-                                    },
-                                    modifier = Modifier.testTag("clear_proxy_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "Rimuovi proxy",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.Key,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "In alternativa: Chiave API Gemini diretta",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = apiKeyText,
-                            onValueChange = { apiKeyText = it },
-                            label = { Text("Gemini API Key (opzionale)") },
-                            placeholder = { Text("AIzaSy...") },
-                            singleLine = true,
-                            visualTransformation = if (showApiKey) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showApiKey = !showApiKey }) {
-                                    Icon(
-                                        imageVector = if (showApiKey) {
-                                            Icons.Filled.VisibilityOff
-                                        } else {
-                                            Icons.Filled.Visibility
-                                        },
-                                        contentDescription = if (showApiKey) "Nascondi chiave" else "Mostra chiave"
-                                    )
-                                }
-                            },
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Ascii,
-                                imeAction = ImeAction.Done
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("gemini_api_key_input")
-                        )
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedButton(
-                                onClick = { onSaveGeminiApiKey(apiKeyText) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("save_gemini_api_key_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Salva Chiave API")
-                            }
-
-                            if (hasCustomKey || apiKeyText.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        apiKeyText = ""
-                                        onSaveGeminiApiKey("")
-                                    },
-                                    modifier = Modifier.testTag("clear_gemini_api_key_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "Rimuovi chiave",
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             item {
                 Card(
@@ -616,7 +345,7 @@ fun ParametersScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Parametri e chiave API vengono salvati solo sul tuo dispositivo. GlucoPulse offre un supporto educativo e non sostituisce il parere del medico.",
+                                    text = "I parametri vengono salvati solo sul tuo dispositivo. GlucoPulse offre un supporto educativo e non sostituisce il parere del medico.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
