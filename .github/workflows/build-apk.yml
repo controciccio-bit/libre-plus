@@ -57,6 +57,14 @@ jobs:
       - name: Dai i permessi di esecuzione a Gradle
         run: chmod +x gradlew
 
+      - name: Configura .env opzionale da GitHub Secrets
+        env:
+          CI_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$CI_GEMINI_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$CI_GEMINI_KEY" > .env
+          fi
+
       - name: Compila APK Release
         run: ./gradlew assembleRelease --no-daemon
 

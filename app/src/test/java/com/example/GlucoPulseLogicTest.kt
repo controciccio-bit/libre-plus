@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
 import com.example.data.GlycemicCurveEstimator
@@ -96,5 +97,11 @@ class GlucoPulseLogicTest {
         val fastPeakMin = fastCurve.maxBy { it.predictedGlucoseMgDl }.minutesAfterMeal
         val slowPeakMin = slowCurve.maxBy { it.predictedGlucoseMgDl }.minutesAfterMeal
         assertTrue("Expected fast curve ($fastPeakMin) to peak earlier than slow ($slowPeakMin)", fastPeakMin < slowPeakMin)
+    }
+
+    @Test
+    fun resolveEffectiveApiKey_prefersUserKeyAndIgnoresPlaceholder() {
+        assertEquals("AIzaTestKey123", FoodInsulinAiAdvisor.resolveEffectiveApiKey("  AIzaTestKey123  "))
+        assertEquals("", FoodInsulinAiAdvisor.resolveEffectiveApiKey("GEMINI_API_KEY_DEFAULT_VALUE"))
     }
 }

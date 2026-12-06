@@ -98,3 +98,27 @@ fun getAppCheckDebugToken(context: Context): String? {
             ?.takeIf { it.isNotBlank() && it != LEGACY_INVALID_FALLBACK_TOKEN }
     }.getOrNull()
 }
+
+fun getAppSigningSha256(context: Context): String? {
+    return runCatching {
+        val pm = context.packageManager
+        val signatures = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            info.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.GET_SIGNATURES
+            )
+            @Suppress("DEPRECATION")
+            info.signatures
+        }
+        val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(certBytes)
+        digest.joinToString(":") { byte -> "%02X".format(byte) }
+    }.getOrNull()
+}

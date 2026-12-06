@@ -6,12 +6,10 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.BuildConfig
 import com.example.GlucoPulseApplication
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.MealAnalysisUiState
-import com.example.ai.getAppCheckDebugToken
 import com.example.data.BolusCalculator
 import com.example.data.DoseCategory
 import com.example.data.GlucoseUnit
@@ -152,15 +150,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rawMessage = e.localizedMessage ?: "Errore durante l'analisi AI del pasto."
                 val lower = rawMessage.lowercase()
                 val isAppCheckError = "app check" in lower || ("token" in lower && "invalid" in lower)
-                val friendlyMessage = if (isAppCheckError && BuildConfig.DEBUG) {
-                    val debugUuid = getAppCheckDebugToken(app)
-                    if (!debugUuid.isNullOrBlank()) {
-                        "Token Firebase App Check non autorizzato su questo dispositivo (build Debug).\n\n" +
-                            "Su un telefono fisico fuori da AI Studio, registra questo Debug Token nella Console Firebase " +
-                            "(App Check → App → Gestisci token di debug):\n$debugUuid"
-                    } else {
-                        rawMessage
-                    }
+                val friendlyMessage = if (isAppCheckError) {
+                    "Firebase App Check ha bloccato questa build.\n\n" +
+                        "Per usare subito GlucoPulse su qualsiasi telefono senza errori di token, apri la scheda Parametri e inserisci la tua Gemini API Key personale."
                 } else {
                     rawMessage
                 }
@@ -235,6 +227,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 glucoseUnit = glucoseUnit
             )
             _snackbarMessage.value = "Parametri salvati."
+        }
+    }
+
+    fun saveGeminiApiKey(apiKey: String) {
+        viewModelScope.launch {
+            repository.preferences.saveGeminiApiKey(apiKey)
+            val clean = apiKey.trim()
+            if (_analysisState.value is MealAnalysisUiState.Error) {
+                _analysisState.value = MealAnalysisUiState.Idle
+            }
+            _snackbarMessage.value = if (clean.isEmpty()) {
+                "Chiave Gemini API rimossa."
+            } else {
+                "Chiave Gemini API salvata sul dispositivo."
+            }
         }
     }
 

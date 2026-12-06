@@ -2,7 +2,9 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.BolusCalculator
 import com.example.data.GlycemicCurveEstimator
 import com.example.data.MealLogEntity
@@ -22,11 +24,19 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,12 +68,20 @@ sealed interface MealAnalysisUiState {
     data class Error(val message: String) : MealAnalysisUiState
 }
 
+private class DirectApiHttpException(
+    val httpCode: Int,
+    override val message: String
+) : Exception(message)
+
 class FoodInsulinAiAdvisor {
 
     companion object {
         private const val TAG = "FoodInsulinAiAdvisor"
+        private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+        private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
+        private const val PLACEHOLDER_API_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -78,6 +96,23 @@ class FoodInsulinAiAdvisor {
             "too many requests",
             "deadline exceeded"
         )
+
+        fun resolveEffectiveApiKey(customKey: String): String {
+            val trimmedCustom = customKey.trim()
+            if (trimmedCustom.isNotEmpty() && trimmedCustom != PLACEHOLDER_API_KEY) {
+                return trimmedCustom
+            }
+            val buildKey = runCatching { BuildConfig.GEMINI_API_KEY.trim() }.getOrDefault("")
+            if (buildKey.isNotEmpty() && buildKey != PLACEHOLDER_API_KEY) {
+                return buildKey
+            }
+            return ""
+        }
+
+        fun hasBuildConfigApiKey(): Boolean {
+            val buildKey = runCatching { BuildConfig.GEMINI_API_KEY.trim() }.getOrDefault("")
+            return buildKey.isNotEmpty() && buildKey != PLACEHOLDER_API_KEY
+        }
 
         fun parseMealAnalysisJson(
             rawJson: String,
@@ -160,6 +195,21 @@ class FoodInsulinAiAdvisor {
         }
     }
 
+    private val systemPromptText = """
+        Sei GlucoPulse AI, un assistente nutrizionale ed educativo per il conteggio dei carboidrati (CHO) e la stima matematica orientativa del bolo insulinico in italiano.
+        Regole fondamentali:
+        1. Se ricevi una foto, identifica gli alimenti presenti nel piatto, stima le porzioni visive in modo realistico (es. piatto medio di pasta ~80g crudi = ~58g CHO) e usa l'eventuale descrizione testuale dell'utente per affinare grammature o ingredienti nascosti.
+        2. Se ricevi solo una descrizione testuale, scomponi comunque i singoli alimenti e stima i carboidrati totali con precisione.
+        3. Calcola la dose orientativa usando SOLO i parametri terapeutici forniti:
+           - Quota pasto = carboidrati_totali (g) / rapporto I:C (g/U).
+           - Quota correzione = (glicemia_attuale - target) / fattore_correzione, solo se glicemia_attuale > target.
+        4. Sicurezza ipoglicemia: se glicemia_attuale < 70 mg/dL, imposta correctionUnits = 0.0 e aggiungi un avviso prioritario di trattare prima l'ipoglicemia secondo il proprio protocollo medico.
+        5. Insulina attiva (IOB): controlla i log delle ultime 5 ore forniti. Se sono già state iniettate unità di bolo/correzione di recente, avvisa chiaramente del possibile residuo di insulina attiva nelle avvertenze.
+        6. Arrotonda suggestedUnits allo step esatto indicato dall'utente (0.5 U oppure 1.0 U) e non restituire mai valori negativi.
+        7. Curva glicemica stimata (predictedCurvePoints): genera esattamente 7 punti a 0, 30, 60, 90, 120, 150 e 180 minuti partendo dalla glicemia attuale fornita (o dal target glicemico se la glicemia non è inserita). Simula l'andamento naturale dell'alimento riconosciuto SENZA nuovo bolo: picco più rapido (30-60 min) per zuccheri semplici o pane bianco ('Rapido'), picco intermedio (60-90 min) per pasta/riso bilanciati ('Moderato'), salita più graduale e coda prolungata a 120-180 min per pizza/fritti/pasti ricchi di grassi e fibre ('Lento').
+        8. Ricorda sinteticamente che ogni stima visiva o matematica è orientativa e va sempre validata secondo il piano del proprio diabetologo.
+    """.trimIndent()
+
     private val mealSchema = Schema.obj(
         properties = mapOf(
             "mealTitle" to Schema.string(
@@ -215,24 +265,7 @@ class FoodInsulinAiAdvisor {
     )
 
     private val sharedSystemInstruction by lazy {
-        content {
-            text(
-                """
-                Sei GlucoPulse AI, un assistente nutrizionale ed educativo per il conteggio dei carboidrati (CHO) e la stima matematica orientativa del bolo insulinico in italiano.
-                Regole fondamentali:
-                1. Se ricevi una foto, identifica gli alimenti presenti nel piatto, stima le porzioni visive in modo realistico (es. piatto medio di pasta ~80g crudi = ~58g CHO) e usa l'eventuale descrizione testuale dell'utente per affinare grammature o ingredienti nascosti.
-                2. Se ricevi solo una descrizione testuale, scomponi comunque i singoli alimenti e stima i carboidrati totali con precisione.
-                3. Calcola la dose orientativa usando SOLO i parametri terapeutici forniti:
-                   - Quota pasto = carboidrati_totali (g) / rapporto I:C (g/U).
-                   - Quota correzione = (glicemia_attuale - target) / fattore_correzione, solo se glicemia_attuale > target.
-                4. Sicurezza ipoglicemia: se glicemia_attuale < 70 mg/dL, imposta correctionUnits = 0.0 e aggiungi un avviso prioritario di trattare prima l'ipoglicemia secondo il proprio protocollo medico.
-                5. Insulina attiva (IOB): controlla i log delle ultime 5 ore forniti. Se sono già state iniettate unità di bolo/correzione di recente, avvisa chiaramente del possibile residuo di insulina attiva nelle avvertenze.
-                6. Arrotonda suggestedUnits allo step esatto indicato dall'utente (0.5 U oppure 1.0 U) e non restituire mai valori negativi.
-                7. Curva glicemica stimata (predictedCurvePoints): genera esattamente 7 punti a 0, 30, 60, 90, 120, 150 e 180 minuti partendo dalla glicemia attuale fornita (o dal target glicemico se la glicemia non è inserita). Simula l'andamento naturale dell'alimento riconosciuto SENZA nuovo bolo: picco più rapido (30-60 min) per zuccheri semplici o pane bianco ('Rapido'), picco intermedio (60-90 min) per pasta/riso bilanciati ('Moderato'), salita più graduale e coda prolungata a 120-180 min per pizza/fritti/pasti ricchi di grassi e fibre ('Lento').
-                8. Ricorda sinteticamente che ogni stima visiva o matematica è orientativa e va sempre validata secondo il piano del proprio diabetologo.
-                """.trimIndent()
-            )
-        }
+        content { text(systemPromptText) }
     }
 
     private fun buildConfig(level: ThinkingLevel) = generationConfig {
@@ -246,7 +279,7 @@ class FoodInsulinAiAdvisor {
 
     private val primaryModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
+            modelName = PRIMARY_MODEL_NAME,
             generationConfig = buildConfig(ThinkingLevel.LOW),
             systemInstruction = sharedSystemInstruction
         )
@@ -254,7 +287,7 @@ class FoodInsulinAiAdvisor {
 
     private val fallbackModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = FALLBACK_MODEL_NAME,
             generationConfig = buildConfig(ThinkingLevel.MINIMAL),
             systemInstruction = sharedSystemInstruction
         )
@@ -269,6 +302,287 @@ class FoodInsulinAiAdvisor {
         recentLogs: List<MealLogEntity>,
         settings: TherapySettings
     ): MealAnalysisResult {
+        val promptText = buildPrompt(
+            hasPhoto = photoBitmap != null,
+            foodDescription = foodDescription,
+            currentGlucoseMgDl = currentGlucoseMgDl,
+            extraNote = extraNote,
+            recentLogs = recentLogs,
+            settings = settings
+        )
+
+        val directApiKey = resolveEffectiveApiKey(settings.customGeminiApiKey)
+        val jsonString = if (directApiKey.isNotEmpty()) {
+            analyzeViaDirectGeminiApi(
+                apiKey = directApiKey,
+                photoBitmap = photoBitmap,
+                promptText = promptText
+            )
+        } else {
+            analyzeViaFirebaseAiLogic(
+                context = context,
+                photoBitmap = photoBitmap,
+                promptText = promptText
+            )
+        }
+
+        if (jsonString.isBlank()) {
+            throw IllegalStateException("Il modello AI ha restituito una risposta vuota.")
+        }
+
+        val baselineMgDl = currentGlucoseMgDl ?: settings.targetGlucoseMgDl
+        return parseMealAnalysisJson(
+            rawJson = jsonString,
+            baselineMgDl = baselineMgDl,
+            usedDefaultBaseline = currentGlucoseMgDl == null
+        )
+    }
+
+    private suspend fun analyzeViaDirectGeminiApi(
+        apiKey: String,
+        photoBitmap: Bitmap?,
+        promptText: String
+    ): String {
+        val base64Photo = photoBitmap?.let { bmp ->
+            withContext(Dispatchers.Default) {
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }
+        }
+
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                executeDirectRestRequest(
+                    apiKey = apiKey,
+                    modelName = PRIMARY_MODEL_NAME,
+                    thinkingLevel = "LOW",
+                    timeoutMs = PRIMARY_TIMEOUT_MS.toInt(),
+                    base64Photo = base64Photo,
+                    promptText = promptText
+                )
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Direct Gemini primary timed out; falling back", e)
+        } catch (e: SocketTimeoutException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Direct Gemini primary socket timeout; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DirectApiHttpException) {
+            if (e.httpCode !in setOf(429, 503, 504)) {
+                throw e
+            }
+            Log.w(TAG, "Direct Gemini primary transient HTTP ${e.httpCode}; falling back", e)
+        }
+
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            executeDirectRestRequest(
+                apiKey = apiKey,
+                modelName = FALLBACK_MODEL_NAME,
+                thinkingLevel = "MINIMAL",
+                timeoutMs = FALLBACK_TIMEOUT_MS.toInt(),
+                base64Photo = base64Photo,
+                promptText = promptText
+            )
+        }
+    }
+
+    private suspend fun executeDirectRestRequest(
+        apiKey: String,
+        modelName: String,
+        thinkingLevel: String,
+        timeoutMs: Int,
+        base64Photo: String?,
+        promptText: String
+    ): String = withContext(Dispatchers.IO) {
+        val endpoint = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = timeoutMs
+            doInput = true
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+
+        try {
+            val payload = buildDirectRestRequestJson(
+                thinkingLevel = thinkingLevel,
+                base64Photo = base64Photo,
+                promptText = promptText
+            )
+            conn.outputStream.use { os ->
+                os.write(payload.toByteArray(Charsets.UTF_8))
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            if (code !in 200..299) {
+                val apiErrorMessage = runCatching {
+                    JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("")
+                val cleanErr = when (code) {
+                    400 -> if ("api key" in apiErrorMessage.lowercase() || "key" in apiErrorMessage.lowercase()) {
+                        "Chiave Gemini API non valida. Controlla la chiave nella scheda Parametri."
+                    } else {
+                        apiErrorMessage.ifBlank { "Richiesta non valida (HTTP 400)." }
+                    }
+                    401, 403 -> "Chiave Gemini API rifiutata o non autorizzata (HTTP $code). Verifica la chiave in Parametri."
+                    429 -> "Quota Gemini API esaurita temporaneamente (HTTP 429). Riprova tra poco."
+                    else -> apiErrorMessage.ifBlank { "Errore servizio Gemini (HTTP $code)." }
+                }
+                throw DirectApiHttpException(code, cleanErr)
+            }
+
+            extractTextFromDirectRestResponse(body)
+        } catch (e: IOException) {
+            if (e is SocketTimeoutException) throw e
+            throw IOException("Errore di rete verso Gemini API: ${e.localizedMessage ?: "connessione assente"}", e)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun buildDirectRestRequestJson(
+        thinkingLevel: String,
+        base64Photo: String?,
+        promptText: String
+    ): String {
+        val parts = JSONArray()
+        if (!base64Photo.isNullOrEmpty()) {
+            parts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", base64Photo)
+                )
+            )
+        }
+        parts.put(JSONObject().put("text", promptText))
+
+        val contents = JSONArray().put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", parts)
+        )
+
+        val systemInstruction = JSONObject().put(
+            "parts",
+            JSONArray().put(JSONObject().put("text", systemPromptText))
+        )
+
+        val generationConfig = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("responseSchema", buildRestMealResponseSchema())
+            .put("maxOutputTokens", 4096)
+            .put(
+                "thinkingConfig",
+                JSONObject().put("thinkingLevel", thinkingLevel)
+            )
+
+        return JSONObject()
+            .put("systemInstruction", systemInstruction)
+            .put("contents", contents)
+            .put("generationConfig", generationConfig)
+            .toString()
+    }
+
+    private fun buildRestMealResponseSchema(): JSONObject {
+        val foodItemProps = JSONObject()
+            .put("name", JSONObject().put("type", "STRING").put("description", "Alimento e porzione stimata"))
+            .put("carbsGrams", JSONObject().put("type", "INTEGER").put("description", "Carboidrati dell'alimento in grammi"))
+
+        val foodItemSchema = JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", foodItemProps)
+            .put("required", JSONArray().put("name").put("carbsGrams"))
+
+        val curvePointProps = JSONObject()
+            .put("minutesAfterMeal", JSONObject().put("type", "INTEGER").put("description", "Minuti dal pasto: 0, 30, 60, 90, 120, 150, 180"))
+            .put("predictedGlucoseMgDl", JSONObject().put("type", "INTEGER").put("description", "Glicemia stimata in mg/dL senza effetto di nuovo bolo"))
+
+        val curvePointSchema = JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", curvePointProps)
+            .put("required", JSONArray().put("minutesAfterMeal").put("predictedGlucoseMgDl"))
+
+        val rootProps = JSONObject()
+            .put("mealTitle", JSONObject().put("type", "STRING"))
+            .put(
+                "recognizedFoods",
+                JSONObject().put("type", "ARRAY").put("items", foodItemSchema)
+            )
+            .put("totalCarbsGrams", JSONObject().put("type", "INTEGER"))
+            .put(
+                "confidenceLabel",
+                JSONObject()
+                    .put("type", "STRING")
+                    .put("enum", JSONArray().put("Alta").put("Media").put("Bassa"))
+            )
+            .put("suggestedUnits", JSONObject().put("type", "NUMBER"))
+            .put("mealUnits", JSONObject().put("type", "NUMBER"))
+            .put("correctionUnits", JSONObject().put("type", "NUMBER"))
+            .put("explanationIt", JSONObject().put("type", "STRING"))
+            .put(
+                "glycemicSpeedLabel",
+                JSONObject()
+                    .put("type", "STRING")
+                    .put("enum", JSONArray().put("Rapido").put("Moderato").put("Lento"))
+            )
+            .put(
+                "predictedCurvePoints",
+                JSONObject().put("type", "ARRAY").put("items", curvePointSchema)
+            )
+            .put(
+                "warningsIt",
+                JSONObject()
+                    .put("type", "ARRAY")
+                    .put("items", JSONObject().put("type", "STRING"))
+            )
+
+        val required = JSONArray()
+            .put("mealTitle")
+            .put("recognizedFoods")
+            .put("totalCarbsGrams")
+            .put("confidenceLabel")
+            .put("suggestedUnits")
+            .put("mealUnits")
+            .put("correctionUnits")
+            .put("explanationIt")
+
+        return JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", rootProps)
+            .put("required", required)
+    }
+
+    private fun extractTextFromDirectRestResponse(body: String): String {
+        val root = JSONObject(body)
+        val candidates = root.optJSONArray("candidates") ?: return ""
+        if (candidates.length() == 0) return ""
+        val content = candidates.optJSONObject(0)?.optJSONObject("content") ?: return ""
+        val parts = content.optJSONArray("parts") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optBoolean("thought", false)) continue
+            val text = part.optString("text", "")
+            if (text.isNotEmpty()) sb.append(text)
+        }
+        return sb.toString()
+    }
+
+    private suspend fun analyzeViaFirebaseAiLogic(
+        context: Context,
+        photoBitmap: Bitmap?,
+        promptText: String
+    ): String {
         if (FirebaseApp.getApps(context).isEmpty()) {
             try {
                 val initialized = FirebaseApp.initializeApp(context)
@@ -288,18 +602,9 @@ class FoodInsulinAiAdvisor {
         }
         if (FirebaseApp.getApps(context).isEmpty()) {
             throw IllegalStateException(
-                "Firebase non risulta inizializzato in questo build. Verifica la presenza di app/google-services.json."
+                "Inserisci la tua chiave Gemini API nella scheda Parametri per usare l'analisi AI."
             )
         }
-
-        val promptText = buildPrompt(
-            hasPhoto = photoBitmap != null,
-            foodDescription = foodDescription,
-            currentGlucoseMgDl = currentGlucoseMgDl,
-            extraNote = extraNote,
-            recentLogs = recentLogs,
-            settings = settings
-        )
 
         val requestContent = content {
             if (photoBitmap != null) {
@@ -308,7 +613,7 @@ class FoodInsulinAiAdvisor {
             text(promptText)
         }
 
-        val jsonString = runWithFallback { model ->
+        return runWithFallback { model ->
             val buffer = StringBuilder()
             model.generateContentStream(requestContent).collect { chunk ->
                 val delta = chunk.text
@@ -318,17 +623,6 @@ class FoodInsulinAiAdvisor {
             }
             buffer.toString()
         }
-
-        if (jsonString.isBlank()) {
-            throw IllegalStateException("Il modello AI ha restituito una risposta vuota.")
-        }
-
-        val baselineMgDl = currentGlucoseMgDl ?: settings.targetGlucoseMgDl
-        return parseMealAnalysisJson(
-            rawJson = jsonString,
-            baselineMgDl = baselineMgDl,
-            usedDefaultBaseline = currentGlucoseMgDl == null
-        )
     }
 
     private fun buildPrompt(

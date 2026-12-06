@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,15 +20,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,7 +49,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
 import com.example.data.PenRoundingStep
@@ -64,10 +72,16 @@ fun ParametersScreen(
         roundingStep: PenRoundingStep,
         glucoseUnit: GlucoseUnit
     ) -> Unit,
+    onSaveGeminiApiKey: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val settings = uiState.settings
     val semantic = LocalGlucoseColors.current
+
+    var apiKeyText by remember(settings.customGeminiApiKey) {
+        mutableStateOf(settings.customGeminiApiKey)
+    }
+    var showApiKey by remember { mutableStateOf(false) }
 
     var icRatioText by remember(settings.carbRatioGramsPerUnit) {
         mutableStateOf(formatDecimal(settings.carbRatioGramsPerUnit))
@@ -108,6 +122,9 @@ fun ParametersScreen(
         )
     }
 
+    val hasCustomKey = settings.customGeminiApiKey.isNotBlank()
+    val hasBuildKey = remember { FoodInsulinAiAdvisor.hasBuildConfigApiKey() }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -119,6 +136,131 @@ fun ParametersScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.Key,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Chiave API Gemini",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            val (badgeText, badgeBg, badgeFg) = when {
+                                hasCustomKey -> Triple("Attiva (personale)", semantic.inRangeContainer, semantic.inRange)
+                                hasBuildKey -> Triple("Attiva (build)", semantic.inRangeContainer, semantic.inRange)
+                                else -> Triple("Da inserire", semantic.highContainer, semantic.high)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = badgeBg
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeFg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Inserisci la tua chiave API di Google AI Studio (inizia con AIza...) per chiamare Gemini direttamente dal tuo smartphone senza blocchi di token App Check.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = apiKeyText,
+                            onValueChange = { apiKeyText = it },
+                            label = { Text("Gemini API Key") },
+                            placeholder = { Text("AIzaSy...") },
+                            singleLine = true,
+                            visualTransformation = if (showApiKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) {
+                                            Icons.Filled.VisibilityOff
+                                        } else {
+                                            Icons.Filled.Visibility
+                                        },
+                                        contentDescription = if (showApiKey) "Nascondi chiave" else "Mostra chiave"
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Done
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gemini_api_key_input")
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { onSaveGeminiApiKey(apiKeyText) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_gemini_api_key_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Salva Chiave API")
+                            }
+
+                            if (hasCustomKey || apiKeyText.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        apiKeyText = ""
+                                        onSaveGeminiApiKey("")
+                                    },
+                                    modifier = Modifier.testTag("clear_gemini_api_key_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Rimuovi chiave",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     shape = MaterialTheme.shapes.large,
@@ -345,7 +487,7 @@ fun ParametersScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "I parametri terapeutici vengono salvati solo sul tuo dispositivo. GlucoPulse offre un supporto educativo e non sostituisce il parere del medico.",
+                                    text = "Parametri e chiave API vengono salvati solo sul tuo dispositivo. GlucoPulse offre un supporto educativo e non sostituisce il parere del medico.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
