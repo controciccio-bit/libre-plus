@@ -267,8 +267,14 @@ export function createProxyServer({
   return http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://localhost');
 
-    if (req.method === 'GET' && reqUrl.pathname === '/health') {
+    if ((req.method === 'GET' || req.method === 'HEAD') &&
+        (reqUrl.pathname === '/' || reqUrl.pathname === '/health')) {
       const configured = Boolean(getGeminiApiKey());
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end();
+        return;
+      }
       sendJson(res, 200, {
         status: 'ok',
         geminiConfigured: configured,

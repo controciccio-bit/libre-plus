@@ -14,13 +14,21 @@ async function withServer(options, fn) {
   }
 }
 
-test('GET /health returns readiness without exposing secrets', async () => {
+test('GET / and GET /health return readiness without exposing secrets', async () => {
   await withServer(
     {
       getGeminiApiKey: () => 'AIzaFakeServerKey123',
       getProxyAppToken: () => 'secret-token'
     },
     async (baseUrl) => {
+      const rootRes = await fetch(`${baseUrl}/`);
+      assert.equal(rootRes.status, 200);
+      assert.deepEqual(await rootRes.json(), {
+        status: 'ok',
+        geminiConfigured: true,
+        tokenRequired: true
+      });
+
       const res = await fetch(`${baseUrl}/health`);
       assert.equal(res.status, 200);
       const body = await res.json();
