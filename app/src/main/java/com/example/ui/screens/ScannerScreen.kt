@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Tune
@@ -58,14 +59,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.ai.MealAnalysisUiState
+import com.example.ai.getAppCheckDebugToken
 import com.example.data.BolusCalculator
 import com.example.data.DoseCategory
 import com.example.ui.GlucoUiState
@@ -399,6 +405,17 @@ fun ScannerScreen(
                 AnimatedVisibility(visible = uiState.analysisState is MealAnalysisUiState.Error) {
                     val errorState = uiState.analysisState as? MealAnalysisUiState.Error
                     if (errorState != null) {
+                        val context = LocalContext.current
+                        @Suppress("DEPRECATION")
+                        val clipboard = LocalClipboardManager.current
+                        val isAppCheckErr = "App Check" in errorState.message ||
+                            ("token" in errorState.message.lowercase() && "invalid" in errorState.message.lowercase())
+                        val debugToken = if (BuildConfig.DEBUG && isAppCheckErr) {
+                            getAppCheckDebugToken(context)
+                        } else {
+                            null
+                        }
+
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -406,12 +423,32 @@ fun ScannerScreen(
                                 .fillMaxWidth()
                                 .testTag("analysis_error_banner")
                         ) {
-                            Text(
-                                text = errorState.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(16.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = errorState.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                if (!debugToken.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(debugToken))
+                                        },
+                                        modifier = Modifier.testTag("copy_appcheck_debug_token_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copia Debug Token")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

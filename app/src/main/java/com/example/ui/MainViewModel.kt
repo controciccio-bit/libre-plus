@@ -6,10 +6,12 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.GlucoPulseApplication
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.MealAnalysisUiState
+import com.example.ai.getAppCheckDebugToken
 import com.example.data.BolusCalculator
 import com.example.data.DoseCategory
 import com.example.data.GlucoseUnit
@@ -147,9 +149,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Meal AI analysis failed", e)
-                _analysisState.value = MealAnalysisUiState.Error(
-                    e.localizedMessage ?: "Errore durante l'analisi AI del pasto."
-                )
+                val rawMessage = e.localizedMessage ?: "Errore durante l'analisi AI del pasto."
+                val lower = rawMessage.lowercase()
+                val isAppCheckError = "app check" in lower || ("token" in lower && "invalid" in lower)
+                val friendlyMessage = if (isAppCheckError && BuildConfig.DEBUG) {
+                    val debugUuid = getAppCheckDebugToken(app)
+                    if (!debugUuid.isNullOrBlank()) {
+                        "Token Firebase App Check non autorizzato su questo dispositivo (build Debug).\n\n" +
+                            "Su un telefono fisico fuori da AI Studio, registra questo Debug Token nella Console Firebase " +
+                            "(App Check → App → Gestisci token di debug):\n$debugUuid"
+                    } else {
+                        rawMessage
+                    }
+                } else {
+                    rawMessage
+                }
+                _analysisState.value = MealAnalysisUiState.Error(friendlyMessage)
             }
         }
     }

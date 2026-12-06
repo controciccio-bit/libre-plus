@@ -1,4 +1,4 @@
-name: Compila APK Android
+name: Compila APK Release Android
 
 on:
   push:
@@ -28,22 +28,40 @@ jobs:
             fi
           fi
 
-      - name: Configura debug.keystore
+      - name: Configura firma Release
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_PASS" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 -d > my-upload-key.jks
+            echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
+          else
+            CI_PASS="$(openssl rand -hex 16)"
+            keytool -genkeypair -v -keystore my-upload-key.jks -alias upload \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$CI_PASS" -keypass "$CI_PASS" \
+              -dname "CN=GlucoPulse,O=GlucoPulse,C=IT"
+            echo "STORE_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configura debug.keystore di supporto
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Dai i permessi di esecuzione a Gradle
         run: chmod +x gradlew
 
-      - name: Compila APK Debug
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Compila APK Release
+        run: ./gradlew assembleRelease --no-daemon
 
-      - name: Carica APK generato
+      - name: Carica APK Release generato
         uses: actions/upload-artifact@v7
         with:
-          name: GlucoPulse-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: GlucoPulse-Release-APK
+          path: app/build/outputs/apk/release/*.apk
