@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
@@ -72,11 +74,20 @@ fun ParametersScreen(
         roundingStep: PenRoundingStep,
         glucoseUnit: GlucoseUnit
     ) -> Unit,
+    onSaveProxyConfig: (String, String) -> Unit,
     onSaveGeminiApiKey: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val settings = uiState.settings
     val semantic = LocalGlucoseColors.current
+
+    var proxyUrlText by remember(settings.customProxyUrl) {
+        mutableStateOf(settings.customProxyUrl)
+    }
+    var proxyTokenText by remember(settings.customProxyToken) {
+        mutableStateOf(settings.customProxyToken)
+    }
+    var showProxyToken by remember { mutableStateOf(false) }
 
     var apiKeyText by remember(settings.customGeminiApiKey) {
         mutableStateOf(settings.customGeminiApiKey)
@@ -122,8 +133,19 @@ fun ParametersScreen(
         )
     }
 
+    val hasCustomProxy = settings.customProxyUrl.isNotBlank()
     val hasCustomKey = settings.customGeminiApiKey.isNotBlank()
-    val hasBuildKey = remember { FoodInsulinAiAdvisor.hasBuildConfigApiKey() }
+    val activeConnection = remember(
+        settings.customProxyUrl,
+        settings.customProxyToken,
+        settings.customGeminiApiKey
+    ) {
+        FoodInsulinAiAdvisor.resolveConnectionConfig(
+            customProxyUrl = settings.customProxyUrl,
+            customProxyToken = settings.customProxyToken,
+            customApiKey = settings.customGeminiApiKey
+        )
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -153,22 +175,24 @@ fun ParametersScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Filled.Key,
+                                    imageVector = Icons.Filled.CloudQueue,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Chiave API Gemini",
+                                    text = "Server Proxy Gemini",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
 
-                            val (badgeText, badgeBg, badgeFg) = when {
-                                hasCustomKey -> Triple("Attiva (personale)", semantic.inRangeContainer, semantic.inRange)
-                                hasBuildKey -> Triple("Attiva (build)", semantic.inRangeContainer, semantic.inRange)
-                                else -> Triple("Da inserire", semantic.highContainer, semantic.high)
+                            val (badgeText, badgeBg, badgeFg) = when (activeConnection.source) {
+                                AiConnectionSource.CUSTOM_PROXY -> Triple("Attivo (Proxy)", semantic.inRangeContainer, semantic.inRange)
+                                AiConnectionSource.BUILD_PROXY -> Triple("Attivo (Proxy build)", semantic.inRangeContainer, semantic.inRange)
+                                AiConnectionSource.CUSTOM_API_KEY,
+                                AiConnectionSource.BUILD_API_KEY -> Triple("Usa API diretta", semantic.inRangeContainer, semantic.inRange)
+                                AiConnectionSource.FIREBASE_AI_LOGIC -> Triple("Firebase AI", semantic.highContainer, semantic.high)
                             }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -185,15 +209,116 @@ fun ParametersScreen(
                         }
 
                         Text(
-                            text = "Inserisci la tua chiave API di Google AI Studio (inizia con AIza...) per chiamare Gemini direttamente dal tuo smartphone senza blocchi di token App Check.",
+                            text = "Soluzione fissa senza inserire chiavi nell'app: collega l'URL HTTPS del tuo proxy (es. Cloud Run) dove risiede al sicuro la tua GEMINI_API_KEY.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         OutlinedTextField(
+                            value = proxyUrlText,
+                            onValueChange = { proxyUrlText = it },
+                            label = { Text("URL Proxy HTTPS") },
+                            placeholder = { Text("https://glucopulse-proxy-xxx.a.run.app") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Next
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("proxy_url_input")
+                        )
+
+                        OutlinedTextField(
+                            value = proxyTokenText,
+                            onValueChange = { proxyTokenText = it },
+                            label = { Text("Token Proxy (opzionale)") },
+                            placeholder = { Text("PROXY_APP_TOKEN configurato sul server") },
+                            singleLine = true,
+                            visualTransformation = if (showProxyToken) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showProxyToken = !showProxyToken }) {
+                                    Icon(
+                                        imageVector = if (showProxyToken) {
+                                            Icons.Filled.VisibilityOff
+                                        } else {
+                                            Icons.Filled.Visibility
+                                        },
+                                        contentDescription = if (showProxyToken) "Nascondi token" else "Mostra token"
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Done
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("proxy_token_input")
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { onSaveProxyConfig(proxyUrlText, proxyTokenText) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_proxy_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Salva Proxy")
+                            }
+
+                            if (hasCustomProxy || proxyUrlText.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        proxyUrlText = ""
+                                        proxyTokenText = ""
+                                        onSaveProxyConfig("", "")
+                                    },
+                                    modifier = Modifier.testTag("clear_proxy_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Rimuovi proxy",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "In alternativa: Chiave API Gemini diretta",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        OutlinedTextField(
                             value = apiKeyText,
                             onValueChange = { apiKeyText = it },
-                            label = { Text("Gemini API Key") },
+                            label = { Text("Gemini API Key (opzionale)") },
                             placeholder = { Text("AIzaSy...") },
                             singleLine = true,
                             visualTransformation = if (showApiKey) {
@@ -226,7 +351,7 @@ fun ParametersScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
+                            OutlinedButton(
                                 onClick = { onSaveGeminiApiKey(apiKeyText) },
                                 modifier = Modifier
                                     .weight(1f)

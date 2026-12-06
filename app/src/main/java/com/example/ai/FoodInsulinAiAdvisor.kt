@@ -68,6 +68,21 @@ sealed interface MealAnalysisUiState {
     data class Error(val message: String) : MealAnalysisUiState
 }
 
+enum class AiConnectionSource {
+    CUSTOM_PROXY,
+    BUILD_PROXY,
+    CUSTOM_API_KEY,
+    BUILD_API_KEY,
+    FIREBASE_AI_LOGIC
+}
+
+data class AiConnectionConfig(
+    val source: AiConnectionSource,
+    val proxyUrl: String = "",
+    val proxyToken: String = "",
+    val apiKey: String = ""
+)
+
 private class DirectApiHttpException(
     val httpCode: Int,
     override val message: String
@@ -82,6 +97,9 @@ class FoodInsulinAiAdvisor {
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val PLACEHOLDER_API_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
+        private const val PLACEHOLDER_PROXY_URL = "GEMINI_PROXY_URL_DEFAULT_VALUE"
+        private const val PLACEHOLDER_PROXY_TOKEN = "GEMINI_PROXY_TOKEN_DEFAULT_VALUE"
+        private const val PROXY_TIMEOUT_MS = 45_000L
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -97,21 +115,90 @@ class FoodInsulinAiAdvisor {
             "deadline exceeded"
         )
 
+        fun normalizeProxyUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || trimmed == PLACEHOLDER_PROXY_URL) {
+                return ""
+            }
+            return trimmed
+                .removeSuffix("/")
+                .removeSuffix("/analyze-meal")
+                .removeSuffix("/")
+        }
+
+        private fun normalizeSecretValue(raw: String, placeholder: String): String {
+            val trimmed = raw.trim()
+            return if (trimmed.isEmpty() || trimmed == placeholder) "" else trimmed
+        }
+
+        fun hasBuildConfigProxyUrl(): Boolean {
+            val url = runCatching { normalizeProxyUrl(BuildConfig.GEMINI_PROXY_URL) }.getOrDefault("")
+            return url.isNotEmpty()
+        }
+
         fun resolveEffectiveApiKey(customKey: String): String {
-            val trimmedCustom = customKey.trim()
-            if (trimmedCustom.isNotEmpty() && trimmedCustom != PLACEHOLDER_API_KEY) {
+            val trimmedCustom = normalizeSecretValue(customKey, PLACEHOLDER_API_KEY)
+            if (trimmedCustom.isNotEmpty()) {
                 return trimmedCustom
             }
-            val buildKey = runCatching { BuildConfig.GEMINI_API_KEY.trim() }.getOrDefault("")
-            if (buildKey.isNotEmpty() && buildKey != PLACEHOLDER_API_KEY) {
-                return buildKey
-            }
-            return ""
+            val buildKey = runCatching {
+                normalizeSecretValue(BuildConfig.GEMINI_API_KEY, PLACEHOLDER_API_KEY)
+            }.getOrDefault("")
+            return buildKey
         }
 
         fun hasBuildConfigApiKey(): Boolean {
-            val buildKey = runCatching { BuildConfig.GEMINI_API_KEY.trim() }.getOrDefault("")
-            return buildKey.isNotEmpty() && buildKey != PLACEHOLDER_API_KEY
+            val buildKey = runCatching {
+                normalizeSecretValue(BuildConfig.GEMINI_API_KEY, PLACEHOLDER_API_KEY)
+            }.getOrDefault("")
+            return buildKey.isNotEmpty()
+        }
+
+        fun resolveConnectionConfig(
+            customProxyUrl: String,
+            customProxyToken: String,
+            customApiKey: String
+        ): AiConnectionConfig {
+            val cleanCustomProxy = normalizeProxyUrl(customProxyUrl)
+            if (cleanCustomProxy.isNotEmpty()) {
+                return AiConnectionConfig(
+                    source = AiConnectionSource.CUSTOM_PROXY,
+                    proxyUrl = cleanCustomProxy,
+                    proxyToken = normalizeSecretValue(customProxyToken, PLACEHOLDER_PROXY_TOKEN)
+                )
+            }
+
+            val buildProxy = runCatching { normalizeProxyUrl(BuildConfig.GEMINI_PROXY_URL) }.getOrDefault("")
+            if (buildProxy.isNotEmpty()) {
+                val buildToken = runCatching {
+                    normalizeSecretValue(BuildConfig.GEMINI_PROXY_TOKEN, PLACEHOLDER_PROXY_TOKEN)
+                }.getOrDefault("")
+                return AiConnectionConfig(
+                    source = AiConnectionSource.BUILD_PROXY,
+                    proxyUrl = buildProxy,
+                    proxyToken = buildToken
+                )
+            }
+
+            val cleanCustomKey = normalizeSecretValue(customApiKey, PLACEHOLDER_API_KEY)
+            if (cleanCustomKey.isNotEmpty()) {
+                return AiConnectionConfig(
+                    source = AiConnectionSource.CUSTOM_API_KEY,
+                    apiKey = cleanCustomKey
+                )
+            }
+
+            val buildKey = runCatching {
+                normalizeSecretValue(BuildConfig.GEMINI_API_KEY, PLACEHOLDER_API_KEY)
+            }.getOrDefault("")
+            if (buildKey.isNotEmpty()) {
+                return AiConnectionConfig(
+                    source = AiConnectionSource.BUILD_API_KEY,
+                    apiKey = buildKey
+                )
+            }
+
+            return AiConnectionConfig(source = AiConnectionSource.FIREBASE_AI_LOGIC)
         }
 
         fun parseMealAnalysisJson(
@@ -311,19 +398,34 @@ class FoodInsulinAiAdvisor {
             settings = settings
         )
 
-        val directApiKey = resolveEffectiveApiKey(settings.customGeminiApiKey)
-        val jsonString = if (directApiKey.isNotEmpty()) {
-            analyzeViaDirectGeminiApi(
-                apiKey = directApiKey,
-                photoBitmap = photoBitmap,
-                promptText = promptText
-            )
-        } else {
-            analyzeViaFirebaseAiLogic(
-                context = context,
-                photoBitmap = photoBitmap,
-                promptText = promptText
-            )
+        val connection = resolveConnectionConfig(
+            customProxyUrl = settings.customProxyUrl,
+            customProxyToken = settings.customProxyToken,
+            customApiKey = settings.customGeminiApiKey
+        )
+        val jsonString = when (connection.source) {
+            AiConnectionSource.CUSTOM_PROXY, AiConnectionSource.BUILD_PROXY -> {
+                analyzeViaProxy(
+                    proxyUrl = connection.proxyUrl,
+                    proxyToken = connection.proxyToken,
+                    photoBitmap = photoBitmap,
+                    promptText = promptText
+                )
+            }
+            AiConnectionSource.CUSTOM_API_KEY, AiConnectionSource.BUILD_API_KEY -> {
+                analyzeViaDirectGeminiApi(
+                    apiKey = connection.apiKey,
+                    photoBitmap = photoBitmap,
+                    promptText = promptText
+                )
+            }
+            AiConnectionSource.FIREBASE_AI_LOGIC -> {
+                analyzeViaFirebaseAiLogic(
+                    context = context,
+                    photoBitmap = photoBitmap,
+                    promptText = promptText
+                )
+            }
         }
 
         if (jsonString.isBlank()) {
@@ -336,6 +438,96 @@ class FoodInsulinAiAdvisor {
             baselineMgDl = baselineMgDl,
             usedDefaultBaseline = currentGlucoseMgDl == null
         )
+    }
+
+    private suspend fun analyzeViaProxy(
+        proxyUrl: String,
+        proxyToken: String,
+        photoBitmap: Bitmap?,
+        promptText: String
+    ): String {
+        val lower = proxyUrl.lowercase(Locale.ROOT)
+        val isLocalDevHost = lower.startsWith("http://localhost") ||
+            lower.startsWith("http://127.0.0.1") ||
+            lower.startsWith("http://10.0.2.2")
+        if (!lower.startsWith("https://") && !isLocalDevHost) {
+            throw IllegalArgumentException(
+                "L'URL del proxy deve iniziare con https:// (es. https://glucopulse-proxy-xxx.a.run.app)."
+            )
+        }
+
+        val base64Photo = photoBitmap?.let { bmp ->
+            withContext(Dispatchers.Default) {
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }
+        }
+
+        return withTimeout(PROXY_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                val endpoint = URL("$proxyUrl/analyze-meal")
+                val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = PROXY_TIMEOUT_MS.toInt()
+                    doInput = true
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    if (proxyToken.isNotEmpty()) {
+                        setRequestProperty("X-GlucoPulse-Token", proxyToken)
+                    }
+                }
+
+                try {
+                    val payload = JSONObject()
+                        .put("promptText", promptText)
+                        .apply {
+                            if (!base64Photo.isNullOrEmpty()) {
+                                put("photoBase64", base64Photo)
+                                put("mimeType", "image/jpeg")
+                            }
+                        }
+                        .toString()
+
+                    conn.outputStream.use { os ->
+                        os.write(payload.toByteArray(Charsets.UTF_8))
+                    }
+
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+                    if (code !in 200..299) {
+                        val serverErr = runCatching {
+                            JSONObject(body).optString("error").trim()
+                        }.getOrDefault("")
+                        val cleanErr = when (code) {
+                            401, 403 -> "Token del proxy non valido o mancante (HTTP $code). Verifica in Parametri."
+                            429 -> serverErr.ifBlank { "Troppe richieste al proxy. Riprova tra un minuto." }
+                            else -> serverErr.ifBlank { "Errore del server proxy (HTTP $code)." }
+                        }
+                        throw DirectApiHttpException(code, cleanErr)
+                    }
+
+                    val rawJson = runCatching {
+                        JSONObject(body).optString("rawJson")
+                    }.getOrDefault("")
+                    if (rawJson.isBlank()) {
+                        throw IllegalStateException("Il proxy ha restituito una risposta vuota.")
+                    }
+                    rawJson
+                } catch (e: IOException) {
+                    if (e is SocketTimeoutException) throw e
+                    throw IOException(
+                        "Impossibile contattare il server proxy: ${e.localizedMessage ?: "connessione assente"}",
+                        e
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
     }
 
     private suspend fun analyzeViaDirectGeminiApi(

@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
@@ -103,5 +104,23 @@ class GlucoPulseLogicTest {
     fun resolveEffectiveApiKey_prefersUserKeyAndIgnoresPlaceholder() {
         assertEquals("AIzaTestKey123", FoodInsulinAiAdvisor.resolveEffectiveApiKey("  AIzaTestKey123  "))
         assertEquals("", FoodInsulinAiAdvisor.resolveEffectiveApiKey("GEMINI_API_KEY_DEFAULT_VALUE"))
+    }
+
+    @Test
+    fun resolveConnectionConfig_prioritizesProxyAndNormalizesUrl() {
+        assertEquals(
+            "https://my-proxy.a.run.app",
+            FoodInsulinAiAdvisor.normalizeProxyUrl("  https://my-proxy.a.run.app/analyze-meal/  ")
+        )
+        assertEquals("", FoodInsulinAiAdvisor.normalizeProxyUrl("GEMINI_PROXY_URL_DEFAULT_VALUE"))
+
+        val proxyConfig = FoodInsulinAiAdvisor.resolveConnectionConfig(
+            customProxyUrl = "https://my-proxy.a.run.app/",
+            customProxyToken = "  secret-tok ",
+            customApiKey = "AIzaShouldBeLowerPriority"
+        )
+        assertEquals(AiConnectionSource.CUSTOM_PROXY, proxyConfig.source)
+        assertEquals("https://my-proxy.a.run.app", proxyConfig.proxyUrl)
+        assertEquals("secret-tok", proxyConfig.proxyToken)
     }
 }

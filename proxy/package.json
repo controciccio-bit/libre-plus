@@ -1,0 +1,14 @@
+{
+  "name": "glucopulse-gemini-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight zero-dependency HTTPS proxy for GlucoPulse meal analysis via Gemini API.",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  }
+}

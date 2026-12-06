@@ -402,6 +402,7 @@ fun ScannerScreen(
                     if (errorState != null) {
                         val lowerErr = errorState.message.lowercase()
                         val showParamsAction = "parametri" in lowerErr ||
+                            "proxy" in lowerErr ||
                             "api key" in lowerErr ||
                             "app check" in lowerErr ||
                             "chiave gemini" in lowerErr
@@ -433,7 +434,7 @@ fun ScannerScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Inserisci Chiave Gemini")
+                                        Text("Configura Proxy / Chiave AI")
                                     }
                                 }
                             }

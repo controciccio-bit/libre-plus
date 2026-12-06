@@ -353,6 +353,7 @@ private fun GlucoPulseAppRoot(
                         ParametersScreen(
                             uiState = uiState,
                             onSaveParameters = viewModel::saveTherapyParameters,
+                            onSaveProxyConfig = viewModel::saveProxyConfig,
                             onSaveGeminiApiKey = viewModel::saveGeminiApiKey
                         )
                     }

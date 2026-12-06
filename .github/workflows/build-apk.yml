@@ -60,9 +60,18 @@ jobs:
       - name: Configura .env opzionale da GitHub Secrets
         env:
           CI_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CI_PROXY_URL: ${{ secrets.GEMINI_PROXY_URL }}
+          CI_PROXY_TOKEN: ${{ secrets.GEMINI_PROXY_TOKEN }}
         run: |
+          : > .env
+          if [ -n "$CI_PROXY_URL" ]; then
+            printf 'GEMINI_PROXY_URL=%s\n' "$CI_PROXY_URL" >> .env
+          fi
+          if [ -n "$CI_PROXY_TOKEN" ]; then
+            printf 'GEMINI_PROXY_TOKEN=%s\n' "$CI_PROXY_TOKEN" >> .env
+          fi
           if [ -n "$CI_GEMINI_KEY" ]; then
-            printf 'GEMINI_API_KEY=%s\n' "$CI_GEMINI_KEY" > .env
+            printf 'GEMINI_API_KEY=%s\n' "$CI_GEMINI_KEY" >> .env
           fi
 
       - name: Compila APK Release

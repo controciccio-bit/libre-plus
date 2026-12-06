@@ -152,7 +152,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val isAppCheckError = "app check" in lower || ("token" in lower && "invalid" in lower)
                 val friendlyMessage = if (isAppCheckError) {
                     "Firebase App Check ha bloccato questa build.\n\n" +
-                        "Per usare subito GlucoPulse su qualsiasi telefono senza errori di token, apri la scheda Parametri e inserisci la tua Gemini API Key personale."
+                        "Apri la scheda Parametri per collegare il tuo Server Proxy oppure inserire la tua Gemini API Key personale."
                 } else {
                     rawMessage
                 }
@@ -227,6 +227,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 glucoseUnit = glucoseUnit
             )
             _snackbarMessage.value = "Parametri salvati."
+        }
+    }
+
+    fun saveProxyConfig(proxyUrl: String, proxyToken: String) {
+        val normalized = FoodInsulinAiAdvisor.normalizeProxyUrl(proxyUrl)
+        if (normalized.isNotEmpty()) {
+            val lower = normalized.lowercase()
+            val validScheme = lower.startsWith("https://") ||
+                lower.startsWith("http://localhost") ||
+                lower.startsWith("http://127.0.0.1") ||
+                lower.startsWith("http://10.0.2.2")
+            if (!validScheme) {
+                _snackbarMessage.value = "L'URL del proxy deve iniziare con https://"
+                return
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.saveProxyConfig(normalized, proxyToken)
+            if (_analysisState.value is MealAnalysisUiState.Error) {
+                _analysisState.value = MealAnalysisUiState.Idle
+            }
+            _snackbarMessage.value = if (normalized.isEmpty()) {
+                "Server Proxy rimosso."
+            } else {
+                "Server Proxy salvato sul dispositivo."
+            }
         }
     }
 
