@@ -11,7 +11,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -42,10 +41,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,22 +58,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.configureAppCheck
+import com.example.auth.GoogleAuthHelper
 import com.example.data.MealLogEntity
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppGuideDialog
 import com.example.ui.components.MealLogEditorDialog
 import com.example.ui.screens.ActiveInsulinScreen
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DiaryScreen
 import com.example.ui.screens.ParametersScreen
 import com.example.ui.screens.ScannerScreen
 import com.example.ui.theme.GlucoPulseTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 object NavRoutes {
     const val ROUTE_SCANNER = "scanner"
@@ -121,8 +133,6 @@ private val appDestinations = listOf(
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: MainViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
@@ -130,8 +140,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             GlucoPulseTheme {
-                GlucoPulseAppRoot(
-                    viewModel = viewModel,
+                AppContent(
                     onShareCsv = { csv -> shareCsvContent(csv) }
                 )
             }
@@ -154,13 +163,59 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun AppContent(
+    onShareCsv: (String) -> Unit
+) {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(
+            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+        )
+    } else {
+        val uid = user.uid
+        key(uid) {
+            val viewModel: MainViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) as GlucoPulseApplication
+                        MainViewModel(
+                            appContext = app,
+                            repository = app.repository,
+                            currentUserId = uid
+                        )
+                    }
+                }
+            )
+            GlucoPulseAppRoot(
+                viewModel = viewModel,
+                userEmail = user.email,
+                onShareCsv = onShareCsv
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GlucoPulseAppRoot(
     viewModel: MainViewModel,
+    userEmail: String?,
     onShareCsv: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -391,7 +446,14 @@ private fun GlucoPulseAppRoot(
                     composable(NavRoutes.ROUTE_PARAMETERS) {
                         ParametersScreen(
                             uiState = uiState,
-                            onSaveParameters = viewModel::saveTherapyParameters
+                            userEmail = userEmail,
+                            onSaveParameters = viewModel::saveTherapyParameters,
+                            onSignOutClick = {
+                                GoogleAuthHelper.signOut(
+                                    credentialManager = credentialManager,
+                                    scope = scope
+                                )
+                            }
                         )
                     }
                 }

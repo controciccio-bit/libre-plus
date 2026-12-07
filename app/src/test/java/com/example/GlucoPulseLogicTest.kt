@@ -6,6 +6,8 @@ import com.example.data.ActiveInsulinCalculator
 import com.example.data.BolusCalculator
 import com.example.data.DiaryTimestampHelper
 import com.example.data.DoseCategory
+import com.example.data.FirestoreMealLog
+import com.example.data.FirestoreTherapySettings
 import com.example.data.GlucoseUnit
 import com.example.data.GlycemicCurveEstimator
 import com.example.data.MealLogEntity
@@ -196,5 +198,46 @@ class GlucoPulseLogicTest {
         assertEquals(6.0 * f60, summary.totalActiveUnits, 0.05)
         assertEquals(240L, summary.estimatedMinutesToZero)
         assertTrue(summary.projectionPoints.first().totalUnits > summary.projectionPoints.last().totalUnits)
+    }
+
+    @Test
+    fun firestoreModels_mapSafelyWithUnknownEnumsAndStableIds() {
+        val cloudLog = FirestoreMealLog(
+            id = "doc_abc_123",
+            userId = "uid_1",
+            title = "Colazione",
+            estimatedCarbsGrams = 45L,
+            insulinUnits = 4.5,
+            category = "UNKNOWN_FUTURE_CATEGORY",
+            glucoseMgDl = 128L,
+            usedCamera = true,
+            note = "Cappuccino e fette",
+            timestampMillis = 1_700_000_000_000L
+        )
+        val entity = cloudLog.toMealLogEntity()
+        assertEquals("doc_abc_123", entity.cloudId)
+        assertEquals(DoseCategory.MEAL_BOLUS, entity.category)
+        assertEquals(45, entity.estimatedCarbsGrams)
+        assertEquals(128, entity.glucoseMgDl)
+        assertEquals(
+            FirestoreMealLog.stableNumericId("doc_abc_123"),
+            entity.id
+        )
+
+        val cloudSettings = FirestoreTherapySettings(
+            id = "therapy",
+            userId = "uid_1",
+            glucoseUnit = "UNKNOWN_UNIT",
+            carbRatioGramsPerUnit = 9.0,
+            correctionFactorMgDlPerUnit = 40.0,
+            targetGlucoseMgDl = 105L,
+            roundingStep = "ONE",
+            insulinDurationHours = 99L
+        )
+        val mappedSettings = cloudSettings.toTherapySettings()
+        assertEquals(GlucoseUnit.MG_DL, mappedSettings.glucoseUnit)
+        assertEquals(PenRoundingStep.ONE, mappedSettings.roundingStep)
+        assertEquals(6, mappedSettings.insulinDurationHours)
+        assertEquals(105, mappedSettings.targetGlucoseMgDl)
     }
 }

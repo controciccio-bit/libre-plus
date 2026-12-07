@@ -79,7 +79,7 @@ fun DiaryScreen(
         note: String,
         timestampMillis: Long
     ) -> Unit,
-    onDeleteLog: (Long) -> Unit,
+    onDeleteLog: (MealLogEntity) -> Unit,
     onClearAll: () -> Unit,
     onExportCsv: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -338,7 +338,7 @@ fun DiaryScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onDeleteLog(entry.id) },
+                                    onClick = { onDeleteLog(entry) },
                                     modifier = Modifier.testTag("delete_log_${entry.id}")
                                 ) {
                                     Icon(
@@ -382,7 +382,7 @@ fun DiaryScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("Svuotare tutto il diario?") },
-            text = { Text("Tutti i pasti e le dosi salvate sul dispositivo verranno eliminati.") },
+            text = { Text("Tutti i pasti e le dosi salvate nel tuo account cloud verranno eliminati.") },
             confirmButton = {
                 TextButton(
                     onClick = {

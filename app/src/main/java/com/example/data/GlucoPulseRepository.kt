@@ -1,13 +1,183 @@
 package com.example.data
 
+import android.content.Context
+import android.util.Log
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
 
 class GlucoPulseRepository(
     private val mealLogDao: MealLogDao,
-    val preferences: TherapyPreferences
+    val preferences: TherapyPreferences,
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
 ) {
-    val recentLogs: Flow<List<MealLogEntity>> = mealLogDao.observeRecentLogs(100)
-    val settings: Flow<TherapySettings> = preferences.settingsFlow
+    constructor(
+        context: Context,
+        mealLogDao: MealLogDao,
+        preferences: TherapyPreferences
+    ) : this(
+        mealLogDao = mealLogDao,
+        preferences = preferences,
+        db = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    companion object {
+        private const val TAG = "GlucoPulseRepository"
+    }
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Devi accedere con Google per salvare i dati nel cloud.")
+    }
+
+    private fun mealLogsCollection(uid: String) =
+        db.collection("users").document(uid).collection("meal_logs")
+
+    private fun therapySettingsDoc(uid: String) =
+        db.collection("users").document(uid).collection("settings").document("therapy")
+
+    fun observeUserMealLogs(userId: String): Flow<List<MealLogEntity>> = flow {
+        if (userId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users/$userId/meal_logs"
+        emitAll(
+            mealLogsCollection(userId)
+                .orderBy("timestampMillis", Query.Direction.DESCENDING)
+                .limit(200)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        FirestoreMealLog::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).map { it.toMealLogEntity() }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeUserSettings(userId: String): Flow<TherapySettings> = flow {
+        if (userId.isBlank()) {
+            emitAll(preferences.settingsFlow)
+            return@flow
+        }
+        val path = "users/$userId/settings/therapy"
+        val fallbackLocal = preferences.getCurrentSettings()
+        emitAll(
+            therapySettingsDoc(userId)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        val cloud = snapshot.toObject(
+                            FirestoreTherapySettings::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.toTherapySettings()
+                        if (cloud != null) {
+                            preferences.saveParameters(
+                                carbRatioGramsPerUnit = cloud.carbRatioGramsPerUnit,
+                                correctionFactorMgDlPerUnit = cloud.correctionFactorMgDlPerUnit,
+                                targetGlucoseMgDl = cloud.targetGlucoseMgDl,
+                                roundingStep = cloud.roundingStep,
+                                glucoseUnit = cloud.glucoseUnit
+                            )
+                            preferences.setInsulinDurationHours(cloud.insulinDurationHours)
+                            cloud
+                        } else {
+                            fallbackLocal
+                        }
+                    } else {
+                        fallbackLocal
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun migrateLocalDataToCloudIfNeeded(userId: String): Result<Int> {
+        var currentPath = "users/$userId/meal_logs"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Account utente cambiato durante la migrazione." }
+
+            var migratedCount = 0
+            val localLogs = mealLogDao.getAllLogs()
+            for (local in localLogs) {
+                if (local.cloudId.isBlank()) {
+                    val docRef = mealLogsCollection(uid).document()
+                    currentPath = docRef.path
+                    val payload = buildCreateMealLogPayload(
+                        userId = uid,
+                        title = local.title,
+                        recognizedItemsSummary = local.recognizedItemsSummary,
+                        estimatedCarbsGrams = local.estimatedCarbsGrams,
+                        insulinUnits = local.insulinUnits,
+                        category = local.category,
+                        glucoseMgDl = local.glucoseMgDl,
+                        usedCamera = local.usedCamera,
+                        note = local.note,
+                        timestampMillis = local.timestampMillis
+                    )
+                    docRef.set(payload).await()
+                    migratedCount++
+                }
+                mealLogDao.deleteById(local.id)
+            }
+
+            currentPath = "users/$uid/settings/therapy"
+            val settingsDoc = therapySettingsDoc(uid)
+            val existingSettings = settingsDoc.get().await()
+            if (!existingSettings.exists()) {
+                val localSettings = preferences.getCurrentSettings()
+                settingsDoc.set(buildCreateSettingsPayload(uid, localSettings)).await()
+            }
+
+            Result.success(migratedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, currentPath)
+            Log.w(TAG, "Local-to-cloud migration deferred", e)
+            Result.failure(e)
+        }
+    }
 
     suspend fun saveMealLog(
         title: String,
@@ -19,43 +189,274 @@ class GlucoPulseRepository(
         usedCamera: Boolean,
         note: String,
         timestampMillis: Long = System.currentTimeMillis()
-    ) {
-        mealLogDao.insert(
-            MealLogEntity(
-                title = title.trim().ifBlank { category.labelIt },
-                recognizedItemsSummary = recognizedItemsSummary.trim(),
-                estimatedCarbsGrams = estimatedCarbsGrams.coerceIn(0, 1000),
-                insulinUnits = insulinUnits.coerceIn(0.0, 200.0),
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs"
+        return try {
+            val uid = requireUserId()
+            val docRef = mealLogsCollection(uid).document()
+            docPath = docRef.path
+            val payload = buildCreateMealLogPayload(
+                userId = uid,
+                title = title,
+                recognizedItemsSummary = recognizedItemsSummary,
+                estimatedCarbsGrams = estimatedCarbsGrams,
+                insulinUnits = insulinUnits,
                 category = category,
-                glucoseMgDl = glucoseMgDl?.takeIf { it in 20..600 },
+                glucoseMgDl = glucoseMgDl,
                 usedCamera = usedCamera,
-                note = note.trim(),
+                note = note,
                 timestampMillis = timestampMillis
             )
-        )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
     }
 
-    suspend fun updateMealLog(entry: MealLogEntity) {
-        mealLogDao.update(
-            entry.copy(
-                title = entry.title.trim().ifBlank { entry.category.labelIt },
-                recognizedItemsSummary = entry.recognizedItemsSummary.trim(),
-                estimatedCarbsGrams = entry.estimatedCarbsGrams.coerceIn(0, 1000),
-                insulinUnits = entry.insulinUnits.coerceIn(0.0, 200.0),
-                glucoseMgDl = entry.glucoseMgDl?.takeIf { it in 20..600 },
-                note = entry.note.trim()
+    suspend fun updateMealLog(entry: MealLogEntity): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs/${entry.cloudId}"
+        return try {
+            val uid = requireUserId()
+            require(entry.cloudId.isNotBlank()) { "ID documento cloud mancante per l'aggiornamento." }
+            val docRef = mealLogsCollection(uid).document(entry.cloudId)
+            docPath = docRef.path
+
+            val cleanTitle = entry.title.trim().ifBlank { entry.category.labelIt }.take(120)
+            val cleanSummary = entry.recognizedItemsSummary.trim().take(500)
+            val cleanCarbs = entry.estimatedCarbsGrams.coerceIn(0, 1000).toLong()
+            val cleanUnits = entry.insulinUnits.coerceIn(0.0, 200.0)
+            val cleanGlucose = entry.glucoseMgDl?.takeIf { it in 20..600 }?.toLong()
+            val cleanNote = entry.note.trim().take(500)
+            val cleanTimestamp = entry.timestampMillis.coerceAtLeast(1L)
+
+            val updatePayload = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "recognizedItemsSummary" to cleanSummary,
+                "estimatedCarbsGrams" to cleanCarbs,
+                "insulinUnits" to cleanUnits,
+                "category" to entry.category.name,
+                "note" to cleanNote,
+                "timestampMillis" to cleanTimestamp,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanGlucose != null) {
+                updatePayload["glucoseMgDl"] = cleanGlucose
+            } else {
+                updatePayload["glucoseMgDl"] = FieldValue.delete()
+            }
+
+            docRef.update(updatePayload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getRecentLogsSince(userId: String, sinceMillis: Long): List<MealLogEntity> {
+        val path = "users/$userId/meal_logs"
+        return try {
+            if (userId.isBlank()) return emptyList()
+            mealLogsCollection(userId)
+                .orderBy("timestampMillis", Query.Direction.DESCENDING)
+                .limit(200)
+                .get()
+                .await()
+                .toObjects(
+                    FirestoreMealLog::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                .map { it.toMealLogEntity() }
+                .filter { it.timestampMillis >= sinceMillis }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            emptyList()
+        }
+    }
+
+    suspend fun deleteLog(entry: MealLogEntity): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs/${entry.cloudId}"
+        return try {
+            val uid = requireUserId()
+            require(entry.cloudId.isNotBlank()) { "ID documento cloud mancante per l'eliminazione." }
+            val docRef = mealLogsCollection(uid).document(entry.cloudId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAllLogs(): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs"
+        return try {
+            val uid = requireUserId()
+            val collectionRef = mealLogsCollection(uid)
+            path = collectionRef.path
+            val snapshot = collectionRef.get().await()
+            val docs = snapshot.documents
+            for (chunk in docs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            mealLogDao.deleteAll()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveParameters(
+        carbRatioGramsPerUnit: Double,
+        correctionFactorMgDlPerUnit: Double,
+        targetGlucoseMgDl: Int,
+        roundingStep: PenRoundingStep,
+        glucoseUnit: GlucoseUnit
+    ): Result<Unit> {
+        preferences.saveParameters(
+            carbRatioGramsPerUnit = carbRatioGramsPerUnit,
+            correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
+            targetGlucoseMgDl = targetGlucoseMgDl,
+            roundingStep = roundingStep,
+            glucoseUnit = glucoseUnit
         )
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
+        return try {
+            val uid = requireUserId()
+            val docRef = therapySettingsDoc(uid)
+            docPath = docRef.path
+            val currentDuration = preferences.getCurrentSettings().insulinDurationHours.coerceIn(3, 6)
+            val updated = TherapySettings(
+                glucoseUnit = glucoseUnit,
+                carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
+                correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
+                targetGlucoseMgDl = targetGlucoseMgDl.coerceIn(70, 200),
+                roundingStep = roundingStep,
+                insulinDurationHours = currentDuration
+            )
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "glucoseUnit" to updated.glucoseUnit.name,
+                        "carbRatioGramsPerUnit" to updated.carbRatioGramsPerUnit,
+                        "correctionFactorMgDlPerUnit" to updated.correctionFactorMgDlPerUnit,
+                        "targetGlucoseMgDl" to updated.targetGlucoseMgDl.toLong(),
+                        "roundingStep" to updated.roundingStep.name,
+                        "insulinDurationHours" to updated.insulinDurationHours.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(buildCreateSettingsPayload(uid, updated)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
     }
 
-    suspend fun getRecentLogsSince(sinceMillis: Long): List<MealLogEntity> =
-        mealLogDao.getLogsSince(sinceMillis)
-
-    suspend fun deleteLog(id: Long) {
-        mealLogDao.deleteById(id)
+    suspend fun setInsulinDurationHours(hours: Int): Result<Unit> {
+        val clamped = hours.coerceIn(3, 6)
+        preferences.setInsulinDurationHours(clamped)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
+        return try {
+            val uid = requireUserId()
+            val docRef = therapySettingsDoc(uid)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "insulinDurationHours" to clamped.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val local = preferences.getCurrentSettings().copy(insulinDurationHours = clamped)
+                docRef.set(buildCreateSettingsPayload(uid, local)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
     }
 
-    suspend fun clearAllLogs() {
-        mealLogDao.deleteAll()
+    private fun buildCreateMealLogPayload(
+        userId: String,
+        title: String,
+        recognizedItemsSummary: String,
+        estimatedCarbsGrams: Int,
+        insulinUnits: Double,
+        category: DoseCategory,
+        glucoseMgDl: Int?,
+        usedCamera: Boolean,
+        note: String,
+        timestampMillis: Long
+    ): Map<String, Any> {
+        val cleanTitle = title.trim().ifBlank { category.labelIt }.take(120)
+        val cleanSummary = recognizedItemsSummary.trim().take(500)
+        val cleanCarbs = estimatedCarbsGrams.coerceIn(0, 1000).toLong()
+        val cleanUnits = insulinUnits.coerceIn(0.0, 200.0)
+        val cleanGlucose = glucoseMgDl?.takeIf { it in 20..600 }?.toLong()
+        val cleanNote = note.trim().take(500)
+        val cleanTimestamp = timestampMillis.coerceAtLeast(1L)
+
+        val map = mutableMapOf<String, Any>(
+            "userId" to userId,
+            "title" to cleanTitle,
+            "recognizedItemsSummary" to cleanSummary,
+            "estimatedCarbsGrams" to cleanCarbs,
+            "insulinUnits" to cleanUnits,
+            "category" to category.name,
+            "usedCamera" to usedCamera,
+            "note" to cleanNote,
+            "timestampMillis" to cleanTimestamp,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (cleanGlucose != null) {
+            map["glucoseMgDl"] = cleanGlucose
+        }
+        return map
+    }
+
+    private fun buildCreateSettingsPayload(
+        userId: String,
+        settings: TherapySettings
+    ): Map<String, Any> {
+        return mapOf(
+            "userId" to userId,
+            "glucoseUnit" to settings.glucoseUnit.name,
+            "carbRatioGramsPerUnit" to settings.carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
+            "correctionFactorMgDlPerUnit" to settings.correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
+            "targetGlucoseMgDl" to settings.targetGlucoseMgDl.coerceIn(70, 200).toLong(),
+            "roundingStep" to settings.roundingStep.name,
+            "insulinDurationHours" to settings.insulinDurationHours.coerceIn(3, 6).toLong(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
     }
 }

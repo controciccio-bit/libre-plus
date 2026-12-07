@@ -7,6 +7,7 @@ import com.example.data.GlucoPulseRepository
 import com.example.data.TherapyPreferences
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.firestore.FirebaseFirestore
 
 class GlucoPulseApplication : Application() {
 
@@ -18,6 +19,9 @@ class GlucoPulseApplication : Application() {
         private set
 
     lateinit var preferences: TherapyPreferences
+        private set
+
+    lateinit var firestore: FirebaseFirestore
         private set
 
     lateinit var repository: GlucoPulseRepository
@@ -45,9 +49,11 @@ class GlucoPulseApplication : Application() {
 
         database = AppDatabase.getInstance(this)
         preferences = TherapyPreferences(this)
+        firestore = FirebaseFirestore.getInstance(getString(R.string.firestore_database_id))
         repository = GlucoPulseRepository(
             mealLogDao = database.mealLogDao(),
-            preferences = preferences
+            preferences = preferences,
+            db = firestore
         )
     }
 }

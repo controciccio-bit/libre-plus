@@ -1,0 +1,181 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMealLog(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.recognizedItemsSummary is string &&
+             data.recognizedItemsSummary.size() <= 500 &&
+             data.estimatedCarbsGrams is int &&
+             data.estimatedCarbsGrams >= 0 &&
+             data.estimatedCarbsGrams <= 1000 &&
+             data.insulinUnits is number &&
+             data.insulinUnits >= 0 &&
+             data.insulinUnits <= 200 &&
+             data.category in ['MEAL_BOLUS', 'CORRECTION', 'BASAL', 'MEAL_ONLY'] &&
+             (!('glucoseMgDl' in data) || (data.glucoseMgDl is int && data.glucoseMgDl >= 20 && data.glucoseMgDl <= 600)) &&
+             data.usedCamera is bool &&
+             data.note is string &&
+             data.note.size() <= 500 &&
+             data.timestampMillis is int &&
+             data.timestampMillis > 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidTherapySettings(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.glucoseUnit in ['MG_DL', 'MMOL_L'] &&
+             data.carbRatioGramsPerUnit is number &&
+             data.carbRatioGramsPerUnit >= 1 &&
+             data.carbRatioGramsPerUnit <= 100 &&
+             data.correctionFactorMgDlPerUnit is number &&
+             data.correctionFactorMgDlPerUnit >= 5 &&
+             data.correctionFactorMgDlPerUnit <= 250 &&
+             data.targetGlucoseMgDl is int &&
+             data.targetGlucoseMgDl >= 70 &&
+             data.targetGlucoseMgDl <= 200 &&
+             data.roundingStep in ['HALF', 'ONE'] &&
+             data.insulinDurationHours is int &&
+             data.insulinDurationHours >= 3 &&
+             data.insulinDurationHours <= 6 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/meal_logs/{logId} {
+      allow get: if isOwner(userId) && isValidId(logId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'title',
+                         'recognizedItemsSummary',
+                         'estimatedCarbsGrams',
+                         'insulinUnits',
+                         'category',
+                         'usedCamera',
+                         'note',
+                         'timestampMillis',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'title',
+                         'recognizedItemsSummary',
+                         'estimatedCarbsGrams',
+                         'insulinUnits',
+                         'category',
+                         'glucoseMgDl',
+                         'usedCamera',
+                         'note',
+                         'timestampMillis',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidMealLog(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(logId) &&
+                       isValidMealLog(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title',
+                         'recognizedItemsSummary',
+                         'estimatedCarbsGrams',
+                         'insulinUnits',
+                         'category',
+                         'glucoseMgDl',
+                         'note',
+                         'timestampMillis',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(logId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && settingId == 'therapy';
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       settingId == 'therapy' &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'glucoseUnit',
+                         'carbRatioGramsPerUnit',
+                         'correctionFactorMgDlPerUnit',
+                         'targetGlucoseMgDl',
+                         'roundingStep',
+                         'insulinDurationHours',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'glucoseUnit',
+                         'carbRatioGramsPerUnit',
+                         'correctionFactorMgDlPerUnit',
+                         'targetGlucoseMgDl',
+                         'roundingStep',
+                         'insulinDurationHours',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidTherapySettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       settingId == 'therapy' &&
+                       isValidTherapySettings(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'glucoseUnit',
+                         'carbRatioGramsPerUnit',
+                         'correctionFactorMgDlPerUnit',
+                         'targetGlucoseMgDl',
+                         'roundingStep',
+                         'insulinDurationHours',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && settingId == 'therapy';
+    }
+  }
+}

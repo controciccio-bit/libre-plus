@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "MealLog": {
+      "title": "MealLog",
+      "description": "Food intake, blood glucose reading, and rapid/basal insulin log entry owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the record owner."
+        },
+        "title": {
+          "type": "string",
+          "description": "Meal or dose title (1..120 chars)."
+        },
+        "recognizedItemsSummary": {
+          "type": "string",
+          "description": "Comma-separated summary of recognized foods (0..500 chars)."
+        },
+        "estimatedCarbsGrams": {
+          "type": "integer",
+          "description": "Estimated carbohydrates in grams (0..1000)."
+        },
+        "insulinUnits": {
+          "type": "number",
+          "description": "Insulin units administered (0..200)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["MEAL_BOLUS", "CORRECTION", "BASAL", "MEAL_ONLY"],
+          "description": "Dose category."
+        },
+        "glucoseMgDl": {
+          "type": "integer",
+          "description": "Optional blood glucose in mg/dL (20..600)."
+        },
+        "usedCamera": {
+          "type": "boolean",
+          "description": "Whether the entry originated from a camera/photo meal analysis."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional user note (0..500 chars)."
+        },
+        "timestampMillis": {
+          "type": "integer",
+          "description": "Event timestamp in epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last modification timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "recognizedItemsSummary",
+        "estimatedCarbsGrams",
+        "insulinUnits",
+        "category",
+        "usedCamera",
+        "note",
+        "timestampMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TherapySettings": {
+      "title": "TherapySettings",
+      "description": "User-configured insulin therapy ratios, target glucose, unit, rounding step, and active insulin duration.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the settings owner."
+        },
+        "glucoseUnit": {
+          "type": "string",
+          "enum": ["MG_DL", "MMOL_L"],
+          "description": "Preferred glucose display unit."
+        },
+        "carbRatioGramsPerUnit": {
+          "type": "number",
+          "description": "Grams of carbohydrates covered by 1 insulin unit (1..100)."
+        },
+        "correctionFactorMgDlPerUnit": {
+          "type": "number",
+          "description": "Insulin sensitivity factor in mg/dL per 1 unit (5..250)."
+        },
+        "targetGlucoseMgDl": {
+          "type": "integer",
+          "description": "Target blood glucose in mg/dL (70..200)."
+        },
+        "roundingStep": {
+          "type": "string",
+          "enum": ["HALF", "ONE"],
+          "description": "Insulin pen rounding step."
+        },
+        "insulinDurationHours": {
+          "type": "integer",
+          "description": "Rapid insulin action duration in hours (3..6)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last modification timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "glucoseUnit",
+        "carbRatioGramsPerUnit",
+        "correctionFactorMgDlPerUnit",
+        "targetGlucoseMgDl",
+        "roundingStep",
+        "insulinDurationHours",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/meal_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/MealLog"
+      },
+      "description": "Per-user subcollection of meal carbohydrate estimates, glucose readings, and insulin doses."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/TherapySettings"
+      },
+      "description": "Per-user therapy parameters document stored at settingId 'therapy'."
+    }
+  }
+}

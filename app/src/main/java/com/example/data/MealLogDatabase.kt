@@ -13,6 +13,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "meal_logs")
@@ -26,7 +28,8 @@ data class MealLogEntity(
     val glucoseMgDl: Int? = null,
     val usedCamera: Boolean = false,
     val note: String = "",
-    val timestampMillis: Long = System.currentTimeMillis()
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val cloudId: String = ""
 )
 
 class GlucoTypeConverters {
@@ -35,7 +38,7 @@ class GlucoTypeConverters {
 
     @TypeConverter
     fun toDoseCategory(value: String): DoseCategory =
-        runCatching { DoseCategory.valueOf(value) }.getOrDefault(DoseCategory.MEAL_BOLUS)
+        DoseCategory.entries.firstOrNull { it.name == value } ?: DoseCategory.MEAL_BOLUS
 }
 
 @Dao
@@ -45,6 +48,9 @@ interface MealLogDao {
 
     @Query("SELECT * FROM meal_logs WHERE timestampMillis >= :sinceMillis ORDER BY timestampMillis DESC")
     suspend fun getLogsSince(sinceMillis: Long): List<MealLogEntity>
+
+    @Query("SELECT * FROM meal_logs ORDER BY timestampMillis DESC")
+    suspend fun getAllLogs(): List<MealLogEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: MealLogEntity): Long
@@ -61,7 +67,7 @@ interface MealLogDao {
 
 @Database(
     entities = [MealLogEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(GlucoTypeConverters::class)
@@ -72,6 +78,12 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN cloudId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -79,7 +91,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "glucopulse_local.db"
                 )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .addMigrations(MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
