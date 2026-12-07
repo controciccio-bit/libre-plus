@@ -5,6 +5,7 @@
     <!-- Navigazione -->
     <string name="nav_scanner">Analizza</string>
     <string name="nav_diary">Diario</string>
+    <string name="nav_iob">Insulina</string>
     <string name="nav_settings">Parametri</string>
 
     <!-- Guida rapida -->

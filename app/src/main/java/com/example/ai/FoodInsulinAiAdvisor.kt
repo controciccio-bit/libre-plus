@@ -847,7 +847,7 @@ class FoodInsulinAiAdvisor {
               • Fattore di sensibilità/correzione (ISF): 1 U abbassa di ${settings.correctionFactorMgDlPerUnit} mg/dL
               • Target glicemia: ${settings.targetGlucoseMgDl} mg/dL
               • Step arrotondamento penna: ${settings.roundingStep.labelIt}
-            - Diario ultime 5 ore:
+            - Diario ultime ${settings.insulinDurationHours} ore:
             $logsSummary
         """.trimIndent()
     }

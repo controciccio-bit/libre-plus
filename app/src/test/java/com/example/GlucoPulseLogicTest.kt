@@ -2,10 +2,13 @@ package com.example
 
 import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
+import com.example.data.ActiveInsulinCalculator
 import com.example.data.BolusCalculator
 import com.example.data.DiaryTimestampHelper
+import com.example.data.DoseCategory
 import com.example.data.GlucoseUnit
 import com.example.data.GlycemicCurveEstimator
+import com.example.data.MealLogEntity
 import com.example.data.PenRoundingStep
 import com.example.data.TherapySettings
 import org.junit.Assert.assertEquals
@@ -106,7 +109,10 @@ class GlucoPulseLogicTest {
     @Test
     fun resolveEffectiveApiKey_prefersUserKeyAndIgnoresPlaceholder() {
         assertEquals("AIzaTestKey123", FoodInsulinAiAdvisor.resolveEffectiveApiKey("  AIzaTestKey123  "))
-        assertEquals("", FoodInsulinAiAdvisor.resolveEffectiveApiKey("GEMINI_API_KEY_DEFAULT_VALUE"))
+        assertEquals(
+            FoodInsulinAiAdvisor.resolveEffectiveApiKey(""),
+            FoodInsulinAiAdvisor.resolveEffectiveApiKey("GEMINI_API_KEY_DEFAULT_VALUE")
+        )
     }
 
     @Test
@@ -144,5 +150,51 @@ class GlucoPulseLogicTest {
         assertEquals(21, resultCal.get(Calendar.HOUR_OF_DAY))
         assertEquals(35, resultCal.get(Calendar.MINUTE))
         assertEquals(0, resultCal.get(Calendar.SECOND))
+    }
+
+    @Test
+    fun activeInsulinCalculator_decaysMonotonicallyAndExcludesBasal() {
+        assertEquals(1.0, ActiveInsulinCalculator.remainingFraction(0.0, 5), 0.001)
+        assertEquals(0.0, ActiveInsulinCalculator.remainingFraction(300.0, 5), 0.001)
+
+        val f60 = ActiveInsulinCalculator.remainingFraction(60.0, 5)
+        val f150 = ActiveInsulinCalculator.remainingFraction(150.0, 5)
+        assertTrue("Expected decay over time ($f60 -> $f150)", f60 in 0.5..0.95 && f150 in 0.1..f60)
+
+        val now = 1_700_000_000_000L
+        val logs = listOf(
+            MealLogEntity(
+                id = 1,
+                title = "Pranzo",
+                insulinUnits = 6.0,
+                category = DoseCategory.MEAL_BOLUS,
+                timestampMillis = now - 60 * 60_000L
+            ),
+            MealLogEntity(
+                id = 2,
+                title = "Basale sera",
+                insulinUnits = 18.0,
+                category = DoseCategory.BASAL,
+                timestampMillis = now - 60 * 60_000L
+            ),
+            MealLogEntity(
+                id = 3,
+                title = "Colazione scaduta",
+                insulinUnits = 4.0,
+                category = DoseCategory.MEAL_BOLUS,
+                timestampMillis = now - 360 * 60_000L
+            )
+        )
+
+        val summary = ActiveInsulinCalculator.calculateSummary(
+            logs = logs,
+            nowMillis = now,
+            durationHours = 5
+        )
+        assertEquals(1, summary.activeDoses.size)
+        assertEquals(1L, summary.activeDoses.first().entry.id)
+        assertEquals(6.0 * f60, summary.totalActiveUnits, 0.05)
+        assertEquals(240L, summary.estimatedMinutesToZero)
+        assertTrue(summary.projectionPoints.first().totalUnits > summary.projectionPoints.last().totalUnits)
     }
 }

@@ -12,6 +12,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "meal_logs")
@@ -47,6 +48,9 @@ interface MealLogDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: MealLogEntity): Long
+
+    @Update
+    suspend fun update(log: MealLogEntity)
 
     @Query("DELETE FROM meal_logs WHERE id = :id")
     suspend fun deleteById(id: Long)

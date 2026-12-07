@@ -35,6 +35,19 @@ class GlucoPulseRepository(
         )
     }
 
+    suspend fun updateMealLog(entry: MealLogEntity) {
+        mealLogDao.update(
+            entry.copy(
+                title = entry.title.trim().ifBlank { entry.category.labelIt },
+                recognizedItemsSummary = entry.recognizedItemsSummary.trim(),
+                estimatedCarbsGrams = entry.estimatedCarbsGrams.coerceIn(0, 1000),
+                insulinUnits = entry.insulinUnits.coerceIn(0.0, 200.0),
+                glucoseMgDl = entry.glucoseMgDl?.takeIf { it in 20..600 },
+                note = entry.note.trim()
+            )
+        )
+    }
+
     suspend fun getRecentLogsSince(sinceMillis: Long): List<MealLogEntity> =
         mealLogDao.getLogsSince(sinceMillis)
 

@@ -21,9 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Medication
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -61,8 +63,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.configureAppCheck
+import com.example.data.MealLogEntity
 import com.example.ui.MainViewModel
 import com.example.ui.components.AppGuideDialog
+import com.example.ui.components.MealLogEditorDialog
+import com.example.ui.screens.ActiveInsulinScreen
 import com.example.ui.screens.DiaryScreen
 import com.example.ui.screens.ParametersScreen
 import com.example.ui.screens.ScannerScreen
@@ -71,6 +76,7 @@ import com.example.ui.theme.GlucoPulseTheme
 object NavRoutes {
     const val ROUTE_SCANNER = "scanner"
     const val ROUTE_DIARY = "diary"
+    const val ROUTE_IOB = "iob"
     const val ROUTE_PARAMETERS = "parameters"
 }
 
@@ -96,6 +102,13 @@ private val appDestinations = listOf(
         selectedIcon = Icons.Filled.Book,
         unselectedIcon = Icons.Outlined.Book,
         testTag = "nav_diary"
+    ),
+    NavDestination(
+        route = NavRoutes.ROUTE_IOB,
+        labelRes = R.string.nav_iob,
+        selectedIcon = Icons.Filled.Medication,
+        unselectedIcon = Icons.Outlined.Medication,
+        testTag = "nav_iob"
     ),
     NavDestination(
         route = NavRoutes.ROUTE_PARAMETERS,
@@ -156,6 +169,7 @@ private fun GlucoPulseAppRoot(
 
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showGuideDialog by remember { mutableStateOf(false) }
+    var editingLogFromIob by remember { mutableStateOf<MealLogEntity?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -359,9 +373,18 @@ private fun GlucoPulseAppRoot(
                                     clearAnalysisAfterSave = false
                                 )
                             },
+                            onUpdateMealLog = viewModel::updateMealLog,
                             onDeleteLog = viewModel::deleteLog,
                             onClearAll = viewModel::clearAllLogs,
                             onExportCsv = onShareCsv
+                        )
+                    }
+
+                    composable(NavRoutes.ROUTE_IOB) {
+                        ActiveInsulinScreen(
+                            uiState = uiState,
+                            onChangeDurationHours = viewModel::setInsulinDurationHours,
+                            onEditLog = { entry -> editingLogFromIob = entry }
                         )
                     }
 
@@ -377,6 +400,18 @@ private fun GlucoPulseAppRoot(
 
         if (showGuideDialog) {
             AppGuideDialog(onDismiss = { showGuideDialog = false })
+        }
+
+        editingLogFromIob?.let { entry ->
+            MealLogEditorDialog(
+                glucoseUnit = uiState.settings.glucoseUnit,
+                initialEntry = entry,
+                onDismiss = { editingLogFromIob = null },
+                onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis ->
+                    viewModel.updateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis)
+                    editingLogFromIob = null
+                }
+            )
         }
     }
 }

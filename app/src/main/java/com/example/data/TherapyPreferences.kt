@@ -20,6 +20,7 @@ class TherapyPreferences(private val context: Context) {
         val CORRECTION_FACTOR = doublePreferencesKey("correction_factor_mgdl_per_u")
         val TARGET_GLUCOSE = intPreferencesKey("target_glucose_mgdl")
         val ROUNDING_STEP = stringPreferencesKey("rounding_step")
+        val INSULIN_DURATION_HOURS = intPreferencesKey("insulin_duration_hours")
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -35,7 +36,8 @@ class TherapyPreferences(private val context: Context) {
             carbRatioGramsPerUnit = prefs[Keys.CARB_RATIO] ?: defaults.carbRatioGramsPerUnit,
             correctionFactorMgDlPerUnit = prefs[Keys.CORRECTION_FACTOR] ?: defaults.correctionFactorMgDlPerUnit,
             targetGlucoseMgDl = prefs[Keys.TARGET_GLUCOSE] ?: defaults.targetGlucoseMgDl,
-            roundingStep = step
+            roundingStep = step,
+            insulinDurationHours = (prefs[Keys.INSULIN_DURATION_HOURS] ?: defaults.insulinDurationHours).coerceIn(3, 6)
         )
     }
 
@@ -62,6 +64,12 @@ class TherapyPreferences(private val context: Context) {
             it[Keys.TARGET_GLUCOSE] = targetGlucoseMgDl.coerceIn(70, 200)
             it[Keys.ROUNDING_STEP] = roundingStep.name
             it[Keys.GLUCOSE_UNIT] = glucoseUnit.name
+        }
+    }
+
+    suspend fun setInsulinDurationHours(hours: Int) {
+        context.therapyDataStore.edit {
+            it[Keys.INSULIN_DURATION_HOURS] = hours.coerceIn(3, 6)
         }
     }
 }

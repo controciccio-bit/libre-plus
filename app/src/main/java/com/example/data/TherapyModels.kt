@@ -3,6 +3,7 @@ package com.example.data
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
 enum class GlucoseUnit(val unitLabel: String) {
@@ -27,7 +28,8 @@ data class TherapySettings(
     val carbRatioGramsPerUnit: Double = 10.0,
     val correctionFactorMgDlPerUnit: Double = 50.0,
     val targetGlucoseMgDl: Int = 110,
-    val roundingStep: PenRoundingStep = PenRoundingStep.HALF
+    val roundingStep: PenRoundingStep = PenRoundingStep.HALF,
+    val insulinDurationHours: Int = 5
 )
 
 data class ReferenceBolusEstimate(
@@ -155,6 +157,114 @@ object DiaryTimestampHelper {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
+    }
+}
+
+data class ActiveInsulinDoseContribution(
+    val entry: MealLogEntity,
+    val elapsedMinutes: Long,
+    val remainingFraction: Double,
+    val remainingUnits: Double,
+    val minutesUntilZero: Long
+)
+
+data class ActiveInsulinPoint(
+    val minutesFromNow: Int,
+    val totalUnits: Double
+)
+
+data class ActiveInsulinSummary(
+    val totalActiveUnits: Double,
+    val durationHours: Int,
+    val estimatedMinutesToZero: Long,
+    val activeDoses: List<ActiveInsulinDoseContribution>,
+    val projectionPoints: List<ActiveInsulinPoint>
+)
+
+object ActiveInsulinCalculator {
+    fun remainingFraction(elapsedMinutes: Double, durationHours: Int): Double {
+        val durationMin = (durationHours.coerceIn(3, 6) * 60).toDouble()
+        if (elapsedMinutes <= 0.0) return 1.0
+        if (elapsedMinutes >= durationMin) return 0.0
+
+        val peakMin = durationMin * 0.25
+        val tau = peakMin * (1.0 - peakMin / durationMin) / (1.0 - 2.0 * peakMin / durationMin)
+        val a = (2.0 * tau) / durationMin
+        val s = 1.0 / (1.0 - a + (1.0 + a) * exp(-durationMin / tau))
+
+        val term = ((elapsedMinutes * elapsedMinutes) / (tau * durationMin * (1.0 - a)) -
+            (elapsedMinutes / tau) - 1.0) * exp(-elapsedMinutes / tau) + 1.0
+        val iob = 1.0 - s * (1.0 - a) * term
+        return iob.coerceIn(0.0, 1.0)
+    }
+
+    fun calculateSummary(
+        logs: List<MealLogEntity>,
+        nowMillis: Long,
+        durationHours: Int
+    ): ActiveInsulinSummary {
+        val clampedDurationHours = durationHours.coerceIn(3, 6)
+        val durationMinutes = clampedDurationHours * 60L
+
+        val contributions = logs.mapNotNull { entry ->
+            if (entry.category != DoseCategory.MEAL_BOLUS && entry.category != DoseCategory.CORRECTION) {
+                return@mapNotNull null
+            }
+            if (entry.insulinUnits <= 0.0) return@mapNotNull null
+
+            val elapsedMinutes = ((nowMillis - entry.timestampMillis) / 60_000.0)
+            if (elapsedMinutes < 0.0 || elapsedMinutes >= durationMinutes) {
+                return@mapNotNull null
+            }
+
+            val fraction = remainingFraction(elapsedMinutes, clampedDurationHours)
+            val remaining = entry.insulinUnits * fraction
+            if (remaining < 0.02) return@mapNotNull null
+
+            ActiveInsulinDoseContribution(
+                entry = entry,
+                elapsedMinutes = elapsedMinutes.roundToInt().toLong(),
+                remainingFraction = fraction,
+                remainingUnits = (remaining * 100.0).roundToInt() / 100.0,
+                minutesUntilZero = (durationMinutes - elapsedMinutes).roundToInt().toLong().coerceAtLeast(0L)
+            )
+        }.sortedByDescending { it.entry.timestampMillis }
+
+        val totalActive = contributions.sumOf { it.remainingUnits }
+        val maxMinutesLeft = contributions.maxOfOrNull { it.minutesUntilZero } ?: 0L
+
+        val stepMinutes = 15
+        val totalSteps = (durationMinutes / stepMinutes).toInt()
+        val projection = (0..totalSteps).map { stepIdx ->
+            val offsetMin = stepIdx * stepMinutes
+            val futureMillis = nowMillis + offsetMin * 60_000L
+            val futureTotal = logs.sumOf { entry ->
+                if ((entry.category != DoseCategory.MEAL_BOLUS && entry.category != DoseCategory.CORRECTION) ||
+                    entry.insulinUnits <= 0.0
+                ) {
+                    0.0
+                } else {
+                    val elapsed = (futureMillis - entry.timestampMillis) / 60_000.0
+                    if (elapsed < 0.0 || elapsed >= durationMinutes) {
+                        0.0
+                    } else {
+                        entry.insulinUnits * remainingFraction(elapsed, clampedDurationHours)
+                    }
+                }
+            }
+            ActiveInsulinPoint(
+                minutesFromNow = offsetMin,
+                totalUnits = (futureTotal * 100.0).roundToInt() / 100.0
+            )
+        }
+
+        return ActiveInsulinSummary(
+            totalActiveUnits = (totalActive * 100.0).roundToInt() / 100.0,
+            durationHours = clampedDurationHours,
+            estimatedMinutesToZero = maxMinutesLeft,
+            activeDoses = contributions,
+            projectionPoints = projection
+        )
     }
 }
 

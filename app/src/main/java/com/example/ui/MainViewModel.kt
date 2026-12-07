@@ -134,8 +134,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _analysisState.value = MealAnalysisUiState.Loading
             try {
-                val fiveHoursAgo = System.currentTimeMillis() - 5 * 3600_000L
-                val recentLogs = repository.getRecentLogsSince(fiveHoursAgo)
+                val lookbackHours = currentSettings.insulinDurationHours.coerceIn(3, 6)
+                val sinceMillis = System.currentTimeMillis() - lookbackHours * 3600_000L
+                val recentLogs = repository.getRecentLogsSince(sinceMillis)
                 val result = aiAdvisor.analyzeMeal(
                     context = app,
                     photoBitmap = photo,
@@ -202,6 +203,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateMealLog(
+        originalEntry: MealLogEntity,
+        title: String,
+        carbsGrams: Int,
+        insulinUnits: Double,
+        category: DoseCategory,
+        glucoseRaw: String,
+        note: String,
+        timestampMillis: Long
+    ) {
+        val currentSettings = uiState.value.settings
+        val glucoseMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, currentSettings.glucoseUnit)
+        viewModelScope.launch {
+            repository.updateMealLog(
+                originalEntry.copy(
+                    title = title,
+                    estimatedCarbsGrams = carbsGrams,
+                    insulinUnits = insulinUnits,
+                    category = category,
+                    glucoseMgDl = glucoseMgDl,
+                    note = note,
+                    timestampMillis = timestampMillis
+                )
+            )
+            _snackbarMessage.value = "Annotazione aggiornata."
+        }
+    }
+
     fun deleteLog(id: Long) {
         viewModelScope.launch {
             repository.deleteLog(id)
@@ -213,6 +242,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.clearAllLogs()
             _snackbarMessage.value = "Diario svuotato."
+        }
+    }
+
+    fun setInsulinDurationHours(hours: Int) {
+        viewModelScope.launch {
+            repository.preferences.setInsulinDurationHours(hours)
         }
     }
 
