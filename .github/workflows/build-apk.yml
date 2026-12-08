@@ -40,13 +40,7 @@ jobs:
             echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
           else
-            CI_PASS="$(openssl rand -hex 16)"
-            keytool -genkeypair -v -keystore my-upload-key.jks -alias upload \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$CI_PASS" -keypass "$CI_PASS" \
-              -dname "CN=GlucoPulse,O=GlucoPulse,C=IT"
-            echo "STORE_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=$CI_PASS" >> "$GITHUB_ENV"
+            echo "Nessun KEYSTORE_BASE64 configurato: uso debug.keystore (impronta SHA-1 registrata su Firebase)."
           fi
 
       - name: Configura debug.keystore di supporto

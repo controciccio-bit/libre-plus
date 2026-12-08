@@ -15,24 +15,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,9 +42,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -71,9 +61,6 @@ fun AuthScreen(
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    var emailText by remember { mutableStateOf("") }
-    var passwordText by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         GoogleAuthHelper.attemptAutoSignIn(
@@ -132,7 +119,7 @@ fun AuthScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "Accedi per salvare in modo sicuro diario, insulina attiva e parametri terapeutici senza perderli ad ogni aggiornamento.",
+                        text = "Accedi con Google per salvare in modo sicuro diario, insulina attiva e parametri terapeutici senza perderli ad ogni aggiornamento.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -176,42 +163,6 @@ fun AuthScreen(
                     }
                 }
 
-                val busy = isCheckingAutoSignIn || isSigningIn
-
-                // Quick One-Tap Test Login Button (Great for Emulators / Instant Access)
-                Button(
-                    onClick = {
-                        errorMessage = null
-                        isSigningIn = true
-                        GoogleAuthHelper.signInWithEmailPassword(
-                            email = "test.utente@glucopulse.app",
-                            password = "glucopulse2026",
-                            onAuthSuccess = {
-                                isSigningIn = false
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg ->
-                                isSigningIn = false
-                                errorMessage = msg
-                            },
-                            scope = scope
-                        )
-                    },
-                    enabled = !busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("quick_test_signin_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FlashOn,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Accesso rapido di prova (1 tap)", fontWeight = FontWeight.SemiBold)
-                }
-
                 Button(
                     onClick = {
                         errorMessage = null
@@ -230,17 +181,17 @@ fun AuthScreen(
                             scope = scope,
                             onAuthCancelled = {
                                 isSigningIn = false
-                                errorMessage = "Accesso con Google annullato. Puoi usare l'accesso rapido o l'email qui sotto."
+                                errorMessage = "Accesso con Google annullato. Verifica di avere un account Google attivo sul dispositivo e riprova."
                             }
                         )
                     },
-                    enabled = !busy,
+                    enabled = !isSigningIn,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(50.dp)
                         .testTag("google_sign_in_button")
                 ) {
-                    if (busy && isSigningIn) {
+                    if (isSigningIn) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
                             color = MaterialTheme.colorScheme.onPrimary,
@@ -259,69 +210,13 @@ fun AuthScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    HorizontalDivider(modifier = Modifier.weight(1f))
+                if (isCheckingAutoSignIn && !isSigningIn) {
                     Text(
-                        text = "oppure con email",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "Verifica accesso automatico in corso...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
-                    HorizontalDivider(modifier = Modifier.weight(1f))
-                }
-
-                OutlinedTextField(
-                    value = emailText,
-                    onValueChange = { emailText = it },
-                    label = { Text("Email") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        imeAction = ImeAction.Next
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = passwordText,
-                    onValueChange = { passwordText = it },
-                    label = { Text("Password (min. 6 caratteri)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedButton(
-                    onClick = {
-                        errorMessage = null
-                        isSigningIn = true
-                        GoogleAuthHelper.signInWithEmailPassword(
-                            email = emailText,
-                            password = passwordText,
-                            onAuthSuccess = {
-                                isSigningIn = false
-                                onAuthSuccess()
-                            },
-                            onAuthError = { msg ->
-                                isSigningIn = false
-                                errorMessage = msg
-                            },
-                            scope = scope
-                        )
-                    },
-                    enabled = !busy && emailText.isNotBlank() && passwordText.length >= 6,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Accedi o Registrati con Email")
                 }
             }
         }
