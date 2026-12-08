@@ -20,12 +20,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,6 +63,7 @@ fun AuthScreen(
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showAddAccountAction by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         GoogleAuthHelper.attemptAutoSignIn(
@@ -119,7 +122,7 @@ fun AuthScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "Accedi con Google per salvare in modo sicuro diario, insulina attiva e parametri terapeutici senza perderli ad ogni aggiornamento.",
+                        text = "Accedi con il tuo account Google per salvare nel cloud diario, insulina attiva e parametri senza perderli ad ogni aggiornamento.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -166,6 +169,7 @@ fun AuthScreen(
                 Button(
                     onClick = {
                         errorMessage = null
+                        showAddAccountAction = false
                         isSigningIn = true
                         GoogleAuthHelper.onGoogleSignInClicked(
                             context = context,
@@ -174,14 +178,16 @@ fun AuthScreen(
                                 isSigningIn = false
                                 onAuthSuccess()
                             },
-                            onAuthError = { msg ->
+                            onAuthError = { msg, suggestAddAccount ->
                                 isSigningIn = false
+                                showAddAccountAction = suggestAddAccount
                                 errorMessage = msg
                             },
                             scope = scope,
                             onAuthCancelled = {
                                 isSigningIn = false
-                                errorMessage = "Accesso con Google annullato. Verifica di avere un account Google attivo sul dispositivo e riprova."
+                                showAddAccountAction = true
+                                errorMessage = "Accesso con Google annullato. Assicurati di avere un account Google attivo nelle Impostazioni del dispositivo e riprova."
                             }
                         )
                     },
@@ -207,6 +213,29 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Accedi con Google", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (showAddAccountAction) {
+                    OutlinedButton(
+                        onClick = {
+                            val opened = GoogleAuthHelper.openAddGoogleAccountSettings(context)
+                            if (!opened) {
+                                errorMessage = "Apri Impostazioni > Account su Android per aggiungere un account Google."
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("add_google_account_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ManageAccounts,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Aggiungi account Google sul dispositivo")
                     }
                 }
 
