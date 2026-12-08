@@ -111,7 +111,35 @@ object GoogleAuthHelper {
                 onAuthCancelled()
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "Accesso con Google non riuscito.")
+                onAuthError(e.localizedMessage ?: "Accesso con Google non riuscito. Prova l'accesso con email o l'accesso rapido.")
+            }
+        }
+    }
+
+    fun signInWithEmailPassword(
+        email: String,
+        password: String,
+        onAuthSuccess: () -> Unit,
+        onAuthError: (String) -> Unit,
+        scope: CoroutineScope
+    ) {
+        val cleanEmail = email.trim()
+        if (cleanEmail.isEmpty() || password.length < 6) {
+            onAuthError("Inserisci un'email valida e una password di almeno 6 caratteri.")
+            return
+        }
+        scope.launch {
+            try {
+                val auth = Firebase.auth
+                runCatching {
+                    auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                }.recoverCatching {
+                    auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                }.getOrThrow()
+                onAuthSuccess()
+            } catch (e: Exception) {
+                Log.e(TAG, "Email/Password sign-in failed", e)
+                onAuthError(e.localizedMessage ?: "Autenticazione con email non riuscita.")
             }
         }
     }
