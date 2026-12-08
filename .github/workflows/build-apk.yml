@@ -74,6 +74,14 @@ jobs:
             printf 'GEMINI_API_KEY=%s\n' "$CI_GEMINI_KEY" >> .env
           fi
 
+      - name: Configura google-services.json opzionale da GitHub Secrets
+        env:
+          CI_GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$CI_GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$CI_GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+
       - name: Compila APK Release
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
