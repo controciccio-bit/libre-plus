@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material3.Button
@@ -31,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,14 +43,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.auth.AuthFailureInfo
 import com.example.auth.GoogleAuthHelper
 import com.example.ui.theme.LocalGlucoseColors
+import kotlinx.coroutines.Job
 
 @Composable
 fun AuthScreen(
@@ -56,17 +62,19 @@ fun AuthScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val semantic = LocalGlucoseColors.current
 
+    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
     var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showAddAccountAction by remember { mutableStateOf(false) }
+    var failureInfo by remember { mutableStateOf<AuthFailureInfo?>(null) }
+    var copiedSha1 by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        GoogleAuthHelper.attemptAutoSignIn(
+        autoSignInJob = GoogleAuthHelper.attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
@@ -151,25 +159,50 @@ fun AuthScreen(
                     }
                 }
 
-                if (!errorMessage.isNullOrBlank()) {
+                failureInfo?.let { info ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = semantic.highContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = errorMessage.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = info.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val sha1 = info.runtimeSha1
+                            if (!sha1.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(sha1))
+                                        copiedSha1 = true
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (copiedSha1) "SHA-1 copiato!" else "Copia SHA-1 APK"
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 Button(
                     onClick = {
-                        errorMessage = null
-                        showAddAccountAction = false
+                        autoSignInJob?.cancel()
+                        isCheckingAutoSignIn = false
+                        failureInfo = null
+                        copiedSha1 = false
                         isSigningIn = true
                         GoogleAuthHelper.onGoogleSignInClicked(
                             context = context,
@@ -178,17 +211,11 @@ fun AuthScreen(
                                 isSigningIn = false
                                 onAuthSuccess()
                             },
-                            onAuthError = { msg, suggestAddAccount ->
+                            onAuthFailure = { info ->
                                 isSigningIn = false
-                                showAddAccountAction = suggestAddAccount
-                                errorMessage = msg
+                                failureInfo = info
                             },
-                            scope = scope,
-                            onAuthCancelled = {
-                                isSigningIn = false
-                                showAddAccountAction = true
-                                errorMessage = "Accesso con Google annullato. Assicurati di avere un account Google attivo nelle Impostazioni del dispositivo e riprova."
-                            }
+                            scope = scope
                         )
                     },
                     enabled = !isSigningIn,
@@ -216,12 +243,14 @@ fun AuthScreen(
                     }
                 }
 
-                if (showAddAccountAction) {
+                if (failureInfo?.suggestAddAccount == true) {
                     OutlinedButton(
                         onClick = {
                             val opened = GoogleAuthHelper.openAddGoogleAccountSettings(context)
                             if (!opened) {
-                                errorMessage = "Apri Impostazioni > Account su Android per aggiungere un account Google."
+                                failureInfo = AuthFailureInfo(
+                                    message = "Apri Impostazioni > Account su Android per aggiungere un account Google."
+                                )
                             }
                         },
                         modifier = Modifier

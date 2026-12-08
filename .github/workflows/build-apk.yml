@@ -85,6 +85,13 @@ jobs:
       - name: Compila APK Release
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
+      - name: Verifica impronta firma APK
+        run: |
+          APK_FILE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -n "$APK_FILE" ]; then
+            keytool -printcert -jarfile "$APK_FILE" || true
+          fi
+
       - name: Carica APK Release generato
         uses: actions/upload-artifact@v4
         with:
