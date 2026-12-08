@@ -23,4 +23,5 @@
     <string name="guide_step4_body">Nella scheda Diario trovi il riepilogo di oggi e lo storico completo. L\'app verifica automaticamente i boli delle ultime 5 ore per segnalarti eventuale insulina attiva residua, e ti consente di aggiungere voci manuali o esportare in CSV.</string>
     <string name="guide_medical_disclaimer">Avviso importante: GlucoPulse fornisce stime orientative a scopo educativo e non sostituisce in alcun modo il parere del diabetologo né un dispositivo medico certificato.</string>
     <string name="guide_got_it">Ho capito</string>
+    <string name="default_web_client_id" translatable="false">462085041611-s8qhb2psrdko3mucmelsd8m2fc04jkl5.apps.googleusercontent.com</string>
 </resources>

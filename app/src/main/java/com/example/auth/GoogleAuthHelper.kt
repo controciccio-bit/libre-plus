@@ -25,6 +25,15 @@ import kotlinx.coroutines.withContext
 object GoogleAuthHelper {
 
     private const val TAG = "Auth"
+    private const val FALLBACK_WEB_CLIENT_ID = "462085041611-s8qhb2psrdko3mucmelsd8m2fc04jkl5.apps.googleusercontent.com"
+
+    private fun getWebClientId(context: Context): String {
+        return try {
+            context.getString(R.string.default_web_client_id).ifBlank { FALLBACK_WEB_CLIENT_ID }
+        } catch (_: Exception) {
+            FALLBACK_WEB_CLIENT_ID
+        }
+    }
 
     fun attemptAutoSignIn(
         context: Context,
@@ -37,12 +46,7 @@ object GoogleAuthHelper {
             onAuthSuccess()
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onUnauthenticated()
-            return
-        }
+        val clientId = getWebClientId(context)
         val googleIdOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(true)
             .setServerClientId(clientId)
@@ -78,13 +82,7 @@ object GoogleAuthHelper {
         scope: CoroutineScope,
         onAuthCancelled: () -> Unit = {}
     ) {
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            onAuthError("Configurazione Google Sign-In mancante (default_web_client_id non trovato).")
-            return
-        }
-
+        val clientId = getWebClientId(context)
         val activityContext = context as? Activity
         if (activityContext == null) {
             onAuthError("Contesto Activity non disponibile per l'accesso Google.")
