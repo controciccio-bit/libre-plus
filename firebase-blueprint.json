@@ -131,6 +131,14 @@
               "carbRatioGramsPerUnit": {
                 "type": "number",
                 "description": "Grams of carbohydrates per 1 insulin unit in this slot (1..100)."
+              },
+              "correctionFactorMgDlPerUnit": {
+                "type": "number",
+                "description": "Optional slot insulin sensitivity factor in mg/dL per 1 unit (5..250)."
+              },
+              "targetGlucoseMgDl": {
+                "type": "integer",
+                "description": "Optional slot target blood glucose in mg/dL (70..200)."
               }
             },
             "required": ["id", "label", "startMinutes", "endMinutes", "carbRatioGramsPerUnit"]

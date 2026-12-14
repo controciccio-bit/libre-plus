@@ -480,7 +480,9 @@ class GlucoPulseRepository(
                     label = cleanLabel,
                     startMinutes = start,
                     endMinutes = end,
-                    carbRatioGramsPerUnit = slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+                    carbRatioGramsPerUnit = slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
+                    correctionFactorMgDlPerUnit = slot.correctionFactorMgDlPerUnit?.takeIf { it in 5.0..250.0 },
+                    targetGlucoseMgDl = slot.targetGlucoseMgDl?.takeIf { it in 70..200 }
                 )
             }
             .take(CarbRatioSchedule.MAX_SCHEDULES)
@@ -489,13 +491,20 @@ class GlucoPulseRepository(
 
     private fun serializeSchedules(schedules: List<CarbRatioSchedule>): List<Map<String, Any>> {
         return schedules.take(CarbRatioSchedule.MAX_SCHEDULES).map { slot ->
-            mapOf(
+            val item = mutableMapOf<String, Any>(
                 "id" to slot.id.trim().ifBlank { "${slot.startMinutes}_${slot.endMinutes}" }.take(64),
                 "label" to slot.label.trim().ifBlank { "Fascia" }.take(40),
                 "startMinutes" to slot.startMinutes.coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1).toLong(),
                 "endMinutes" to slot.endMinutes.coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1).toLong(),
                 "carbRatioGramsPerUnit" to slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
             )
+            slot.correctionFactorMgDlPerUnit?.takeIf { it in 5.0..250.0 }?.let { isf ->
+                item["correctionFactorMgDlPerUnit"] = isf
+            }
+            slot.targetGlucoseMgDl?.takeIf { it in 70..200 }?.let { target ->
+                item["targetGlucoseMgDl"] = target.toLong()
+            }
+            item
         }
     }
 }

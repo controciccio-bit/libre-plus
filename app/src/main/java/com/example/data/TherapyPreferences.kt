@@ -99,6 +99,12 @@ class TherapyPreferences(private val context: Context) {
                         put("startMinutes", slot.startMinutes)
                         put("endMinutes", slot.endMinutes)
                         put("carbRatioGramsPerUnit", slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0))
+                        slot.correctionFactorMgDlPerUnit?.let { isf ->
+                            put("correctionFactorMgDlPerUnit", isf.coerceIn(5.0, 250.0))
+                        }
+                        slot.targetGlucoseMgDl?.let { target ->
+                            put("targetGlucoseMgDl", target.coerceIn(70, 200))
+                        }
                     }
                 )
             }
@@ -123,12 +129,24 @@ class TherapyPreferences(private val context: Context) {
                 ) {
                     return@mapNotNull null
                 }
+                val isf = if (obj.has("correctionFactorMgDlPerUnit") && !obj.isNull("correctionFactorMgDlPerUnit")) {
+                    obj.optDouble("correctionFactorMgDlPerUnit", -1.0).takeIf { it in 5.0..250.0 }
+                } else {
+                    null
+                }
+                val target = if (obj.has("targetGlucoseMgDl") && !obj.isNull("targetGlucoseMgDl")) {
+                    obj.optInt("targetGlucoseMgDl", -1).takeIf { it in 70..200 }
+                } else {
+                    null
+                }
                 CarbRatioSchedule(
                     id = obj.optString("id").trim().ifBlank { "${start}_${end}" }.take(64),
                     label = label,
                     startMinutes = start,
                     endMinutes = end,
-                    carbRatioGramsPerUnit = ratio
+                    carbRatioGramsPerUnit = ratio,
+                    correctionFactorMgDlPerUnit = isf,
+                    targetGlucoseMgDl = target
                 )
             }.take(CarbRatioSchedule.MAX_SCHEDULES).sortedBy { it.startMinutes }
         }.getOrDefault(emptyList())

@@ -55,7 +55,15 @@ service cloud.firestore {
     function isValidCarbRatioSchedule(item) {
       return item is map &&
              item.keys().hasAll(['id', 'label', 'startMinutes', 'endMinutes', 'carbRatioGramsPerUnit']) &&
-             item.keys().hasOnly(['id', 'label', 'startMinutes', 'endMinutes', 'carbRatioGramsPerUnit']) &&
+             item.keys().hasOnly([
+               'id',
+               'label',
+               'startMinutes',
+               'endMinutes',
+               'carbRatioGramsPerUnit',
+               'correctionFactorMgDlPerUnit',
+               'targetGlucoseMgDl'
+             ]) &&
              item.id is string && item.id.size() >= 1 && item.id.size() <= 64 &&
              item.label is string && item.label.size() >= 1 && item.label.size() <= 40 &&
              item.startMinutes is int && item.startMinutes >= 0 && item.startMinutes <= 1439 &&
@@ -63,7 +71,17 @@ service cloud.firestore {
              item.startMinutes != item.endMinutes &&
              item.carbRatioGramsPerUnit is number &&
              item.carbRatioGramsPerUnit >= 1 &&
-             item.carbRatioGramsPerUnit <= 100;
+             item.carbRatioGramsPerUnit <= 100 &&
+             (!('correctionFactorMgDlPerUnit' in item) || (
+               item.correctionFactorMgDlPerUnit is number &&
+               item.correctionFactorMgDlPerUnit >= 5 &&
+               item.correctionFactorMgDlPerUnit <= 250
+             )) &&
+             (!('targetGlucoseMgDl' in item) || (
+               item.targetGlucoseMgDl is int &&
+               item.targetGlucoseMgDl >= 70 &&
+               item.targetGlucoseMgDl <= 200
+             ));
     }
 
     function isValidTherapySettings(data, userId) {

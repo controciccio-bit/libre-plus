@@ -367,13 +367,15 @@ class FoodInsulinAiAdvisor {
         recentLogs: List<MealLogEntity>,
         settings: TherapySettings
     ): MealAnalysisResult {
+        val nowMillis = System.currentTimeMillis()
         val promptText = buildPrompt(
             hasPhoto = photoBitmap != null,
             foodDescription = foodDescription,
             currentGlucoseMgDl = currentGlucoseMgDl,
             extraNote = extraNote,
             recentLogs = recentLogs,
-            settings = settings
+            settings = settings,
+            nowMillis = nowMillis
         )
 
         val connection = resolveConnectionConfig()
@@ -406,7 +408,7 @@ class FoodInsulinAiAdvisor {
             throw IllegalStateException("Il modello AI ha restituito una risposta vuota.")
         }
 
-        val baselineMgDl = currentGlucoseMgDl ?: settings.targetGlucoseMgDl
+        val baselineMgDl = currentGlucoseMgDl ?: settings.resolveTargetGlucoseForTimestamp(nowMillis)
         return parseMealAnalysisJson(
             rawJson = jsonString,
             baselineMgDl = baselineMgDl,
@@ -829,15 +831,19 @@ class FoodInsulinAiAdvisor {
         val currentTimeStr = timeFmt.format(Date(nowMillis))
         val activeSlot: CarbRatioSchedule? = settings.resolveActiveScheduleForTimestamp(nowMillis)
         val effectiveCarbRatio = settings.resolveCarbRatioForTimestamp(nowMillis)
-        val ratioSlotNote = activeSlot?.let {
+        val effectiveIsf = settings.resolveCorrectionFactorForTimestamp(nowMillis)
+        val effectiveTarget = settings.resolveTargetGlucoseForTimestamp(nowMillis)
+        val slotNote = activeSlot?.let {
             " (Fascia \"${it.label}\": ${it.formatTimeRange()})"
         } ?: " (Predefinito)"
 
         val schedulesLine = if (settings.carbRatioSchedules.isNotEmpty()) {
             val summary = settings.carbRatioSchedules.joinToString("; ") { slot ->
-                "${slot.label} ${slot.formatTimeRange()}: 1 U / ${slot.carbRatioGramsPerUnit} g"
+                val slotIsf = slot.correctionFactorMgDlPerUnit ?: settings.correctionFactorMgDlPerUnit
+                val slotTarget = slot.targetGlucoseMgDl ?: settings.targetGlucoseMgDl
+                "${slot.label} ${slot.formatTimeRange()}: I:C 1:${slot.carbRatioGramsPerUnit}g, ISF $slotIsf, Target $slotTarget"
             }
-            "\n              • Fasce orarie I:C configurate: $summary (base ${settings.carbRatioGramsPerUnit} g)"
+            "\n              • Fasce orarie configurate: $summary (base I:C ${settings.carbRatioGramsPerUnit}g, ISF ${settings.correctionFactorMgDlPerUnit}, Target ${settings.targetGlucoseMgDl})"
         } else {
             ""
         }
@@ -861,11 +867,11 @@ class FoodInsulinAiAdvisor {
             - Descrizione utente: ${foodDescription.ifBlank { "Vedi immagine allegata" }}
             - Glicemia attuale: $glucoseLine
             - Nota aggiuntiva: ${extraNote.ifBlank { "Nessuna" }}
-            - Parametri terapeutici salvati:
-              • Rapporto insulina/carboidrati (I:C): 1 U ogni $effectiveCarbRatio g CHO$ratioSlotNote$schedulesLine
-              • Fattore di sensibilità/correzione (ISF): 1 U abbassa di ${settings.correctionFactorMgDlPerUnit} mg/dL
-              • Target glicemia: ${settings.targetGlucoseMgDl} mg/dL
-              • Step arrotondamento penna: ${settings.roundingStep.labelIt}
+            - Parametri terapeutici attivi$slotNote:
+              • Rapporto insulina/carboidrati (I:C): 1 U ogni $effectiveCarbRatio g CHO
+              • Fattore di sensibilità/correzione (ISF): 1 U abbassa di $effectiveIsf mg/dL
+              • Target glicemia: $effectiveTarget mg/dL
+              • Step arrotondamento penna: ${settings.roundingStep.labelIt}$schedulesLine
             - Diario ultime ${settings.insulinDurationHours} ore:
             $logsSummary
         """.trimIndent()

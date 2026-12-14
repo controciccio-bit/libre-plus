@@ -241,7 +241,9 @@ class GlucoPulseLogicTest {
                     label = "Colazione",
                     startMinutes = 360L,
                     endMinutes = 660L,
-                    carbRatioGramsPerUnit = 7.5
+                    carbRatioGramsPerUnit = 7.5,
+                    correctionFactorMgDlPerUnit = 35.0,
+                    targetGlucoseMgDl = 100L
                 ),
                 FirestoreCarbRatioSchedule(
                     id = "invalid_empty",
@@ -260,6 +262,8 @@ class GlucoPulseLogicTest {
         assertEquals(1, mappedSettings.carbRatioSchedules.size)
         assertEquals("Colazione", mappedSettings.carbRatioSchedules.first().label)
         assertEquals(7.5, mappedSettings.carbRatioSchedules.first().carbRatioGramsPerUnit, 0.001)
+        assertEquals(35.0, mappedSettings.carbRatioSchedules.first().correctionFactorMgDlPerUnit ?: 0.0, 0.001)
+        assertEquals(100, mappedSettings.carbRatioSchedules.first().targetGlucoseMgDl)
     }
 
     @Test
@@ -271,9 +275,33 @@ class GlucoPulseLogicTest {
             targetGlucoseMgDl = 110,
             roundingStep = PenRoundingStep.HALF,
             carbRatioSchedules = listOf(
-                CarbRatioSchedule("c", "Colazione", 6 * 60, 11 * 60, 8.0),
-                CarbRatioSchedule("p", "Pranzo", 11 * 60, 15 * 60, 12.0),
-                CarbRatioSchedule("n", "Notte", 23 * 60, 6 * 60, 15.0)
+                CarbRatioSchedule(
+                    id = "c",
+                    label = "Colazione",
+                    startMinutes = 6 * 60,
+                    endMinutes = 11 * 60,
+                    carbRatioGramsPerUnit = 8.0,
+                    correctionFactorMgDlPerUnit = 40.0,
+                    targetGlucoseMgDl = 100
+                ),
+                CarbRatioSchedule(
+                    id = "p",
+                    label = "Pranzo",
+                    startMinutes = 11 * 60,
+                    endMinutes = 15 * 60,
+                    carbRatioGramsPerUnit = 12.0,
+                    correctionFactorMgDlPerUnit = null,
+                    targetGlucoseMgDl = null
+                ),
+                CarbRatioSchedule(
+                    id = "n",
+                    label = "Notte",
+                    startMinutes = 23 * 60,
+                    endMinutes = 6 * 60,
+                    carbRatioGramsPerUnit = 15.0,
+                    correctionFactorMgDlPerUnit = 60.0,
+                    targetGlucoseMgDl = 120
+                )
             )
         )
 
@@ -282,30 +310,41 @@ class GlucoPulseLogicTest {
             set(2026, Calendar.DECEMBER, 14, hour, minute, 0)
         }.timeInMillis
 
-        // 08:30 -> Colazione (8.0)
+        // 08:30 -> Colazione (I:C 8, ISF 40, Target 100)
         assertEquals("Colazione", settings.resolveActiveScheduleForTimestamp(tsAt(8, 30), romeTz)?.label)
         assertEquals(8.0, settings.resolveCarbRatioForTimestamp(tsAt(8, 30), romeTz), 0.001)
+        assertEquals(40.0, settings.resolveCorrectionFactorForTimestamp(tsAt(8, 30), romeTz), 0.001)
+        assertEquals(100, settings.resolveTargetGlucoseForTimestamp(tsAt(8, 30), romeTz))
 
-        // Boundary 11:00 -> Pranzo (12.0), not Colazione
+        // Boundary 11:00 -> Pranzo (I:C 12, inherits base ISF 50 & Target 110)
         assertEquals("Pranzo", settings.resolveActiveScheduleForTimestamp(tsAt(11, 0), romeTz)?.label)
         assertEquals(12.0, settings.resolveCarbRatioForTimestamp(tsAt(11, 0), romeTz), 0.001)
+        assertEquals(50.0, settings.resolveCorrectionFactorForTimestamp(tsAt(11, 0), romeTz), 0.001)
+        assertEquals(110, settings.resolveTargetGlucoseForTimestamp(tsAt(11, 0), romeTz))
 
-        // Overnight 02:15 -> Notte (15.0)
+        // Overnight 02:15 -> Notte (I:C 15, ISF 60, Target 120)
         assertEquals("Notte", settings.resolveActiveScheduleForTimestamp(tsAt(2, 15), romeTz)?.label)
         assertEquals(15.0, settings.resolveCarbRatioForTimestamp(tsAt(2, 15), romeTz), 0.001)
+        assertEquals(60.0, settings.resolveCorrectionFactorForTimestamp(tsAt(2, 15), romeTz), 0.001)
+        assertEquals(120, settings.resolveTargetGlucoseForTimestamp(tsAt(2, 15), romeTz))
 
-        // Gap at 18:00 -> fallback to base ratio (10.0)
+        // Gap at 18:00 -> fallback to base values (I:C 10, ISF 50, Target 110)
         assertNull(settings.resolveActiveScheduleForTimestamp(tsAt(18, 0), romeTz))
         assertEquals(10.0, settings.resolveCarbRatioForTimestamp(tsAt(18, 0), romeTz), 0.001)
+        assertEquals(50.0, settings.resolveCorrectionFactorForTimestamp(tsAt(18, 0), romeTz), 0.001)
+        assertEquals(110, settings.resolveTargetGlucoseForTimestamp(tsAt(18, 0), romeTz))
 
-        // BolusCalculator uses morning 1:8 ratio (48g / 8 = 6.0 U)
+        // BolusCalculator at 08:30 with 180 mg/dL & 48g CHO:
+        // meal = 48 / 8 = 6.0 U; corr = (180 - 100) / 40 = 2.0 U -> total = 8.0 U
         val morningEstimate = BolusCalculator.calculateReference(
             carbsGrams = 48.0,
-            currentGlucoseMgDl = null,
+            currentGlucoseMgDl = 180,
             settings = settings,
             timestampMillis = tsAt(8, 30),
             timeZone = romeTz
         )
         assertEquals(6.0, morningEstimate.mealUnits, 0.01)
+        assertEquals(2.0, morningEstimate.correctionUnits, 0.01)
+        assertEquals(8.0, morningEstimate.totalRoundedUnits, 0.01)
     }
 }

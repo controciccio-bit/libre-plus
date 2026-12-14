@@ -28,7 +28,9 @@ data class CarbRatioSchedule(
     val label: String,
     val startMinutes: Int,
     val endMinutes: Int,
-    val carbRatioGramsPerUnit: Double
+    val carbRatioGramsPerUnit: Double,
+    val correctionFactorMgDlPerUnit: Double? = null,
+    val targetGlucoseMgDl: Int? = null
 ) {
     fun containsMinute(minuteOfDay: Int): Boolean {
         val normalized = ((minuteOfDay % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
@@ -68,36 +70,50 @@ data class CarbRatioSchedule(
 }
 
 object CarbRatioPresets {
-    fun standardDaySchedules(baseRatio: Double): List<CarbRatioSchedule> {
+    fun standardDaySchedules(
+        baseRatio: Double,
+        baseCorrectionFactor: Double? = null,
+        baseTargetGlucose: Int? = null
+    ): List<CarbRatioSchedule> {
         val safeRatio = baseRatio.coerceIn(1.0, 100.0)
+        val safeIsf = baseCorrectionFactor?.coerceIn(5.0, 250.0)
+        val safeTarget = baseTargetGlucose?.coerceIn(70, 200)
         return listOf(
             CarbRatioSchedule(
                 id = "preset_colazione",
                 label = "Colazione",
                 startMinutes = 6 * 60,
                 endMinutes = 11 * 60,
-                carbRatioGramsPerUnit = safeRatio
+                carbRatioGramsPerUnit = safeRatio,
+                correctionFactorMgDlPerUnit = safeIsf,
+                targetGlucoseMgDl = safeTarget
             ),
             CarbRatioSchedule(
                 id = "preset_pranzo",
                 label = "Pranzo",
                 startMinutes = 11 * 60,
                 endMinutes = 16 * 60,
-                carbRatioGramsPerUnit = safeRatio
+                carbRatioGramsPerUnit = safeRatio,
+                correctionFactorMgDlPerUnit = safeIsf,
+                targetGlucoseMgDl = safeTarget
             ),
             CarbRatioSchedule(
                 id = "preset_cena",
                 label = "Cena",
                 startMinutes = 16 * 60,
                 endMinutes = 23 * 60,
-                carbRatioGramsPerUnit = safeRatio
+                carbRatioGramsPerUnit = safeRatio,
+                correctionFactorMgDlPerUnit = safeIsf,
+                targetGlucoseMgDl = safeTarget
             ),
             CarbRatioSchedule(
                 id = "preset_notte",
                 label = "Notte",
                 startMinutes = 23 * 60,
                 endMinutes = 6 * 60,
-                carbRatioGramsPerUnit = safeRatio
+                carbRatioGramsPerUnit = safeRatio,
+                correctionFactorMgDlPerUnit = safeIsf,
+                targetGlucoseMgDl = safeTarget
             )
         )
     }
@@ -130,6 +146,22 @@ data class TherapySettings(
     ): Double {
         val active = resolveActiveScheduleForTimestamp(timestampMillis, timeZone)
         return (active?.carbRatioGramsPerUnit ?: carbRatioGramsPerUnit).coerceIn(1.0, 100.0)
+    }
+
+    fun resolveCorrectionFactorForTimestamp(
+        timestampMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Double {
+        val active = resolveActiveScheduleForTimestamp(timestampMillis, timeZone)
+        return (active?.correctionFactorMgDlPerUnit ?: correctionFactorMgDlPerUnit).coerceIn(5.0, 250.0)
+    }
+
+    fun resolveTargetGlucoseForTimestamp(
+        timestampMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Int {
+        val active = resolveActiveScheduleForTimestamp(timestampMillis, timeZone)
+        return (active?.targetGlucoseMgDl ?: targetGlucoseMgDl).coerceIn(70, 200)
     }
 }
 
@@ -174,16 +206,18 @@ object BolusCalculator {
         timeZone: TimeZone = TimeZone.getDefault()
     ): ReferenceBolusEstimate {
         val effectiveCarbRatio = settings.resolveCarbRatioForTimestamp(timestampMillis, timeZone)
+        val effectiveIsf = settings.resolveCorrectionFactorForTimestamp(timestampMillis, timeZone)
+        val effectiveTarget = settings.resolveTargetGlucoseForTimestamp(timestampMillis, timeZone)
         val mealU = if (carbsGrams > 0.0 && effectiveCarbRatio > 0.0) {
             carbsGrams / effectiveCarbRatio
         } else {
             0.0
         }
         val corrU = if (currentGlucoseMgDl != null &&
-            currentGlucoseMgDl > settings.targetGlucoseMgDl &&
-            settings.correctionFactorMgDlPerUnit > 0.0
+            currentGlucoseMgDl > effectiveTarget &&
+            effectiveIsf > 0.0
         ) {
-            (currentGlucoseMgDl - settings.targetGlucoseMgDl) / settings.correctionFactorMgDlPerUnit
+            (currentGlucoseMgDl - effectiveTarget) / effectiveIsf
         } else {
             0.0
         }

@@ -198,6 +198,8 @@ test("Authenticated owner: valid therapy settings create and update succeed; inv
           startMinutes: 360,
           endMinutes: 660,
           carbRatioGramsPerUnit: 8.5,
+          correctionFactorMgDlPerUnit: 40.0,
+          targetGlucoseMgDl: 105,
         },
         {
           id: "slot_night",
@@ -205,6 +207,42 @@ test("Authenticated owner: valid therapy settings create and update succeed; inv
           startMinutes: 1380,
           endMinutes: 360,
           carbRatioGramsPerUnit: 12.0,
+          correctionFactorMgDlPerUnit: 60.0,
+          targetGlucoseMgDl: 120,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject out-of-bounds per-slot ISF or target glucose
+  await assertFails(
+    settingsRef.update({
+      carbRatioSchedules: [
+        {
+          id: "slot_bad_isf",
+          label: "Colazione",
+          startMinutes: 360,
+          endMinutes: 660,
+          carbRatioGramsPerUnit: 8.5,
+          correctionFactorMgDlPerUnit: 2.0,
+          targetGlucoseMgDl: 110,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    settingsRef.update({
+      carbRatioSchedules: [
+        {
+          id: "slot_bad_target",
+          label: "Colazione",
+          startMinutes: 360,
+          endMinutes: 660,
+          carbRatioGramsPerUnit: 8.5,
+          correctionFactorMgDlPerUnit: 45.0,
+          targetGlucoseMgDl: 250,
         },
       ],
       updatedAt: new Date(Date.now() - 1000),

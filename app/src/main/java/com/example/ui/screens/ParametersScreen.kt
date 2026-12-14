@@ -128,6 +128,12 @@ fun ParametersScreen(
     val activeEffectiveRatio = remember(previewSettings) {
         previewSettings.resolveCarbRatioForTimestamp()
     }
+    val activeEffectiveIsf = remember(previewSettings) {
+        previewSettings.resolveCorrectionFactorForTimestamp()
+    }
+    val activeEffectiveTarget = remember(previewSettings) {
+        previewSettings.resolveTargetGlucoseForTimestamp()
+    }
     val referenceEstimate = remember(previewSettings) {
         BolusCalculator.calculateReference(
             carbsGrams = 60.0,
@@ -275,8 +281,10 @@ fun ParametersScreen(
                         OutlinedTextField(
                             value = isfText,
                             onValueChange = { isfText = it },
-                            label = { Text("Fattore di Correzione / Sensibilità (mg/dL per 1 U)") },
-                            supportingText = { Text("Di quanti mg/dL scende la glicemia con 1 unità rapida") },
+                            label = { Text("Fattore di Correzione / ISF base (mg/dL per 1 U)") },
+                            supportingText = {
+                                Text("Di quanti mg/dL scende la glicemia con 1 U rapida (usato fuori dalle fasce orarie)")
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
@@ -290,8 +298,10 @@ fun ParametersScreen(
                         OutlinedTextField(
                             value = targetText,
                             onValueChange = { targetText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Glicemia Target (mg/dL)") },
-                            supportingText = { Text("Valore obiettivo su cui calcolare eventuali correzioni (70–200)") },
+                            label = { Text("Glicemia Target base (mg/dL)") },
+                            supportingText = {
+                                Text("Valore obiettivo (70–200, usato fuori dalle fasce orarie)")
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Number,
@@ -371,10 +381,20 @@ fun ParametersScreen(
                 CarbRatioSchedulesCard(
                     schedules = schedules,
                     baseCarbRatio = parsedIcr,
+                    baseIsf = parsedIsf,
+                    baseTargetGlucose = parsedTarget,
                     activeScheduleId = activeSlot?.id,
                     activeEffectiveRatio = activeEffectiveRatio,
+                    activeEffectiveIsf = activeEffectiveIsf,
+                    activeEffectiveTarget = activeEffectiveTarget,
                     onLoadTypicalPresets = {
-                        persistWithSchedules(CarbRatioPresets.standardDaySchedules(parsedIcr))
+                        persistWithSchedules(
+                            CarbRatioPresets.standardDaySchedules(
+                                baseRatio = parsedIcr,
+                                baseCorrectionFactor = parsedIsf,
+                                baseTargetGlucose = parsedTarget
+                            )
+                        )
                     },
                     onAddScheduleClick = {
                         editingSchedule = null
@@ -420,7 +440,9 @@ fun ParametersScreen(
                         Text(
                             text = "Con un pasto da 60 g di carboidrati, glicemia a ${
                                 BolusCalculator.formatGlucose(160, selectedUnit)
-                            } e I:C attivo ora (1:${formatDecimal(activeEffectiveRatio)}g${
+                            } e parametri attivi ora (I:C 1:${formatDecimal(activeEffectiveRatio)}g • ISF ${
+                                formatDecimal(activeEffectiveIsf)
+                            } • Target $activeEffectiveTarget${
                                 activeSlot?.let { " – ${it.label}" } ?: " – Base"
                             }):",
                             style = MaterialTheme.typography.bodyMedium,
@@ -496,6 +518,8 @@ fun ParametersScreen(
             CarbRatioScheduleEditorDialog(
                 initialSlot = editingSchedule,
                 defaultRatio = parsedIcr,
+                defaultIsf = parsedIsf,
+                defaultTargetGlucose = parsedTarget,
                 onDismiss = {
                     showScheduleDialog = false
                     editingSchedule = null

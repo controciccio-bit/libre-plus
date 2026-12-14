@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -67,8 +69,12 @@ private val QUICK_SCHEDULE_LABELS = listOf(
 fun CarbRatioSchedulesCard(
     schedules: List<CarbRatioSchedule>,
     baseCarbRatio: Double,
+    baseIsf: Double,
+    baseTargetGlucose: Int,
     activeScheduleId: String?,
     activeEffectiveRatio: Double,
+    activeEffectiveIsf: Double,
+    activeEffectiveTarget: Int,
     onLoadTypicalPresets: () -> Unit,
     onAddScheduleClick: () -> Unit,
     onEditScheduleClick: (CarbRatioSchedule) -> Unit,
@@ -104,7 +110,7 @@ fun CarbRatioSchedulesCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Rapporti I:C per Fascia Oraria",
+                        text = "Parametri per Fascia Oraria",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -115,8 +121,8 @@ fun CarbRatioSchedulesCard(
                     color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Text(
-                        text = "Ora: 1:${formatRatioDecimal(activeEffectiveRatio)}g",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Ora: 1:${formatRatioDecimal(activeEffectiveRatio)} • ISF ${formatRatioDecimal(activeEffectiveIsf)} • T $activeEffectiveTarget",
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -125,7 +131,7 @@ fun CarbRatioSchedulesCard(
             }
 
             Text(
-                text = "Imposta rapporti I:C diversi per colazione, pranzo, cena o notte. Negli orari non coperti viene usato il rapporto base (${formatRatioDecimal(baseCarbRatio)} g/U).",
+                text = "Personalizza rapporto I:C, Fattore di Correzione (ISF) e Glicemia Target per momento della giornata. Negli orari non coperti si usano i valori base (1:${formatRatioDecimal(baseCarbRatio)}g • ISF ${formatRatioDecimal(baseIsf)} • Target $baseTargetGlucose).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -141,7 +147,7 @@ fun CarbRatioSchedulesCard(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Nessuna fascia personalizzata attiva. Puoi caricare lo schema tipico (Colazione, Pranzo, Cena, Notte) e poi modificare i grammi di ogni fascia.",
+                            text = "Nessuna fascia personalizzata attiva. Puoi caricare lo schema tipico (Colazione, Pranzo, Cena, Notte) e regolare I:C, ISF e Target di ogni fascia.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -178,6 +184,10 @@ fun CarbRatioSchedulesCard(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     schedules.forEachIndexed { index, slot ->
                         val isActive = slot.id == activeScheduleId
+                        val slotIsf = slot.correctionFactorMgDlPerUnit ?: baseIsf
+                        val slotTarget = slot.targetGlucoseMgDl ?: baseTargetGlucose
+                        val isfSuffix = if (slot.correctionFactorMgDlPerUnit == null) " (base)" else ""
+                        val targetSuffix = if (slot.targetGlucoseMgDl == null) " (base)" else ""
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = if (isActive) {
@@ -234,21 +244,14 @@ fun CarbRatioSchedulesCard(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    Text(
+                                        text = "I:C 1:${formatRatioDecimal(slot.carbRatioGramsPerUnit)}g • ISF ${formatRatioDecimal(slotIsf)}$isfSuffix • Target $slotTarget$targetSuffix",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surface
-                                    ) {
-                                        Text(
-                                            text = "1:${formatRatioDecimal(slot.carbRatioGramsPerUnit)}g",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        )
-                                    }
                                     IconButton(
                                         onClick = { onEditScheduleClick(slot) },
                                         modifier = Modifier.testTag("edit_ic_schedule_$index")
@@ -338,6 +341,8 @@ fun CarbRatioSchedulesCard(
 fun CarbRatioScheduleEditorDialog(
     initialSlot: CarbRatioSchedule?,
     defaultRatio: Double,
+    defaultIsf: Double,
+    defaultTargetGlucose: Int,
     onDismiss: () -> Unit,
     onConfirm: (CarbRatioSchedule) -> Unit
 ) {
@@ -353,6 +358,14 @@ fun CarbRatioScheduleEditorDialog(
     var ratioText by remember(initialSlot) {
         mutableStateOf(formatRatioDecimal(initialSlot?.carbRatioGramsPerUnit ?: defaultRatio))
     }
+    var isfText by remember(initialSlot) {
+        mutableStateOf(
+            formatRatioDecimal(initialSlot?.correctionFactorMgDlPerUnit ?: defaultIsf)
+        )
+    }
+    var targetText by remember(initialSlot) {
+        mutableStateOf((initialSlot?.targetGlucoseMgDl ?: defaultTargetGlucose).toString())
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
     var pickingStartTime by remember { mutableStateOf(false) }
     var pickingEndTime by remember { mutableStateOf(false) }
@@ -361,14 +374,16 @@ fun CarbRatioScheduleEditorDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (initialSlot == null) "Nuova fascia oraria I:C" else "Modifica fascia oraria",
+                text = if (initialSlot == null) "Nuova fascia oraria" else "Modifica fascia oraria",
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
             ) {
                 OutlinedTextField(
                     value = label,
@@ -455,11 +470,51 @@ fun CarbRatioScheduleEditorDialog(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done
+                        imeAction = ImeAction.Next
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("schedule_ratio_input")
+                )
+
+                OutlinedTextField(
+                    value = isfText,
+                    onValueChange = {
+                        isfText = it
+                        validationError = null
+                    },
+                    label = { Text("Fattore di Correzione / ISF (mg/dL per 1 U)") },
+                    supportingText = {
+                        Text("5 – 250 mg/dL (lascia vuoto per usare ISF base: ${formatRatioDecimal(defaultIsf)})")
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("schedule_isf_input")
+                )
+
+                OutlinedTextField(
+                    value = targetText,
+                    onValueChange = {
+                        targetText = it.filter { ch -> ch.isDigit() }
+                        validationError = null
+                    },
+                    label = { Text("Glicemia Target (mg/dL)") },
+                    supportingText = {
+                        Text("70 – 200 mg/dL (lascia vuoto per usare Target base: $defaultTargetGlucose)")
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("schedule_target_input")
                 )
 
                 validationError?.let { errorMsg ->
@@ -476,6 +531,19 @@ fun CarbRatioScheduleEditorDialog(
                 onClick = {
                     val cleanLabel = label.trim()
                     val parsedRatio = ratioText.trim().replace(',', '.').toDoubleOrNull()
+                    val trimmedIsf = isfText.trim()
+                    val parsedIsf = if (trimmedIsf.isEmpty()) {
+                        null
+                    } else {
+                        trimmedIsf.replace(',', '.').toDoubleOrNull()
+                    }
+                    val trimmedTarget = targetText.trim()
+                    val parsedTarget = if (trimmedTarget.isEmpty()) {
+                        null
+                    } else {
+                        trimmedTarget.toIntOrNull()
+                    }
+
                     when {
                         cleanLabel.isEmpty() -> {
                             validationError = "Inserisci un nome per la fascia oraria."
@@ -486,6 +554,12 @@ fun CarbRatioScheduleEditorDialog(
                         parsedRatio == null || parsedRatio < 1.0 || parsedRatio > 100.0 -> {
                             validationError = "Inserisci un rapporto I:C valido tra 1 e 100."
                         }
+                        trimmedIsf.isNotEmpty() && (parsedIsf == null || parsedIsf < 5.0 || parsedIsf > 250.0) -> {
+                            validationError = "Inserisci un ISF valido tra 5 e 250 mg/dL (oppure lascia vuoto)."
+                        }
+                        trimmedTarget.isNotEmpty() && (parsedTarget == null || parsedTarget < 70 || parsedTarget > 200) -> {
+                            validationError = "Inserisci una glicemia target valida tra 70 e 200 mg/dL (oppure lascia vuoto)."
+                        }
                         else -> {
                             val slotId = initialSlot?.id?.takeIf { it.isNotBlank() }
                                 ?: "slot_${UUID.randomUUID().toString().take(8)}"
@@ -495,7 +569,9 @@ fun CarbRatioScheduleEditorDialog(
                                     label = cleanLabel,
                                     startMinutes = startMinutes,
                                     endMinutes = endMinutes,
-                                    carbRatioGramsPerUnit = parsedRatio
+                                    carbRatioGramsPerUnit = parsedRatio,
+                                    correctionFactorMgDlPerUnit = parsedIsf,
+                                    targetGlucoseMgDl = parsedTarget
                                 )
                             )
                         }

@@ -114,7 +114,9 @@ data class FirestoreCarbRatioSchedule(
     val label: String = "",
     val startMinutes: Long = 0L,
     val endMinutes: Long = 0L,
-    val carbRatioGramsPerUnit: Double = 10.0
+    val carbRatioGramsPerUnit: Double = 10.0,
+    val correctionFactorMgDlPerUnit: Double? = null,
+    val targetGlucoseMgDl: Long? = null
 ) {
     fun toDomain(): CarbRatioSchedule? {
         val cleanLabel = label.trim().take(40)
@@ -126,7 +128,9 @@ data class FirestoreCarbRatioSchedule(
             label = cleanLabel,
             startMinutes = start,
             endMinutes = end,
-            carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+            carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
+            correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit?.takeIf { it in 5.0..250.0 },
+            targetGlucoseMgDl = targetGlucoseMgDl?.toInt()?.takeIf { it in 70..200 }
         )
     }
 }
