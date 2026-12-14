@@ -10,6 +10,7 @@ import com.example.ai.FoodInsulinAiAdvisor
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.MealAnalysisUiState
 import com.example.data.BolusCalculator
+import com.example.data.CarbRatioSchedule
 import com.example.data.DoseCategory
 import com.example.data.GlucoPulseRepository
 import com.example.data.GlucoseUnit
@@ -353,7 +354,8 @@ class MainViewModel(
         correctionFactorMgDlPerUnit: Double,
         targetGlucoseMgDl: Int,
         roundingStep: PenRoundingStep,
-        glucoseUnit: GlucoseUnit
+        glucoseUnit: GlucoseUnit,
+        carbRatioSchedules: List<CarbRatioSchedule> = uiState.value.settings.carbRatioSchedules
     ) {
         if (carbRatioGramsPerUnit <= 0.0 || correctionFactorMgDlPerUnit <= 0.0) {
             _snackbarMessage.value = "Inserisci valori positivi validi."
@@ -365,7 +367,8 @@ class MainViewModel(
                 correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
                 targetGlucoseMgDl = targetGlucoseMgDl,
                 roundingStep = roundingStep,
-                glucoseUnit = glucoseUnit
+                glucoseUnit = glucoseUnit,
+                carbRatioSchedules = carbRatioSchedules
             ).onSuccess {
                 _snackbarMessage.value = "Parametri salvati e sincronizzati nel cloud."
             }.onFailure { err ->

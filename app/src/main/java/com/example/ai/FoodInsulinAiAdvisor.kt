@@ -6,6 +6,7 @@ import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.BolusCalculator
+import com.example.data.CarbRatioSchedule
 import com.example.data.GlycemicCurveEstimator
 import com.example.data.MealLogEntity
 import com.example.data.PredictedGlucosePoint
@@ -821,9 +822,26 @@ class FoodInsulinAiAdvisor {
         currentGlucoseMgDl: Int?,
         extraNote: String,
         recentLogs: List<MealLogEntity>,
-        settings: TherapySettings
+        settings: TherapySettings,
+        nowMillis: Long = System.currentTimeMillis()
     ): String {
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val currentTimeStr = timeFmt.format(Date(nowMillis))
+        val activeSlot: CarbRatioSchedule? = settings.resolveActiveScheduleForTimestamp(nowMillis)
+        val effectiveCarbRatio = settings.resolveCarbRatioForTimestamp(nowMillis)
+        val ratioSlotNote = activeSlot?.let {
+            " (Fascia \"${it.label}\": ${it.formatTimeRange()})"
+        } ?: " (Predefinito)"
+
+        val schedulesLine = if (settings.carbRatioSchedules.isNotEmpty()) {
+            val summary = settings.carbRatioSchedules.joinToString("; ") { slot ->
+                "${slot.label} ${slot.formatTimeRange()}: 1 U / ${slot.carbRatioGramsPerUnit} g"
+            }
+            "\n              • Fasce orarie I:C configurate: $summary (base ${settings.carbRatioGramsPerUnit} g)"
+        } else {
+            ""
+        }
+
         val glucoseLine = currentGlucoseMgDl?.let {
             "${BolusCalculator.formatGlucose(it, settings.glucoseUnit)} ($it mg/dL)"
         } ?: "Non inserita"
@@ -838,12 +856,13 @@ class FoodInsulinAiAdvisor {
 
         return """
             Richiesta analisi pasto:
+            - Ora attuale del pasto: $currentTimeStr
             - Foto allegata: ${if (hasPhoto) "Sì (riconosci alimenti e porzioni dall'immagine)" else "No (usa solo la descrizione)"}
             - Descrizione utente: ${foodDescription.ifBlank { "Vedi immagine allegata" }}
             - Glicemia attuale: $glucoseLine
             - Nota aggiuntiva: ${extraNote.ifBlank { "Nessuna" }}
             - Parametri terapeutici salvati:
-              • Rapporto insulina/carboidrati (I:C): 1 U ogni ${settings.carbRatioGramsPerUnit} g CHO
+              • Rapporto insulina/carboidrati (I:C): 1 U ogni $effectiveCarbRatio g CHO$ratioSlotNote$schedulesLine
               • Fattore di sensibilità/correzione (ISF): 1 U abbassa di ${settings.correctionFactorMgDlPerUnit} mg/dL
               • Target glicemia: ${settings.targetGlucoseMgDl} mg/dL
               • Step arrotondamento penna: ${settings.roundingStep.labelIt}

@@ -106,6 +106,36 @@
           "type": "integer",
           "description": "Rapid insulin action duration in hours (3..6)."
         },
+        "carbRatioSchedules": {
+          "type": "array",
+          "description": "Optional time-of-day insulin-to-carb ratio slots (max 12).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Slot identifier (1..64 chars)."
+              },
+              "label": {
+                "type": "string",
+                "description": "Time slot label such as Colazione or Pranzo (1..40 chars)."
+              },
+              "startMinutes": {
+                "type": "integer",
+                "description": "Slot start minute of day (0..1439)."
+              },
+              "endMinutes": {
+                "type": "integer",
+                "description": "Slot end minute of day (0..1439)."
+              },
+              "carbRatioGramsPerUnit": {
+                "type": "number",
+                "description": "Grams of carbohydrates per 1 insulin unit in this slot (1..100)."
+              }
+            },
+            "required": ["id", "label", "startMinutes", "endMinutes", "carbRatioGramsPerUnit"]
+          }
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

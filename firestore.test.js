@@ -191,6 +191,50 @@ test("Authenticated owner: valid therapy settings create and update succeed; inv
     settingsRef.update({
       insulinDurationHours: 4,
       targetGlucoseMgDl: 105,
+      carbRatioSchedules: [
+        {
+          id: "slot_morning",
+          label: "Colazione",
+          startMinutes: 360,
+          endMinutes: 660,
+          carbRatioGramsPerUnit: 8.5,
+        },
+        {
+          id: "slot_night",
+          label: "Notte",
+          startMinutes: 1380,
+          endMinutes: 360,
+          carbRatioGramsPerUnit: 12.0,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject out-of-bounds carbRatioSchedules item or >12 items
+  await assertFails(
+    settingsRef.update({
+      carbRatioSchedules: [
+        {
+          id: "slot_bad",
+          label: "Colazione",
+          startMinutes: 360,
+          endMinutes: 360,
+          carbRatioGramsPerUnit: 8.5,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    settingsRef.update({
+      carbRatioSchedules: Array.from({ length: 13 }, (_, idx) => ({
+        id: `slot_${idx}`,
+        label: `Fascia ${idx}`,
+        startMinutes: idx * 60,
+        endMinutes: idx * 60 + 30,
+        carbRatioGramsPerUnit: 10.0,
+      })),
       updatedAt: new Date(Date.now() - 1000),
     })
   );

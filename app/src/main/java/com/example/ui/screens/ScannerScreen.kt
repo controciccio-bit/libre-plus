@@ -338,7 +338,9 @@ fun ScannerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                val icrStr = formatNum(settings.carbRatioGramsPerUnit)
+                                val activeSlot = settings.resolveActiveScheduleForTimestamp()
+                                val icrStr = formatNum(settings.resolveCarbRatioForTimestamp())
+                                val slotSuffix = activeSlot?.let { " (${it.label})" } ?: ""
                                 val isfStr = formatNum(settings.correctionFactorMgDlPerUnit)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -352,7 +354,7 @@ fun ScannerScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "I:C 1:${icrStr}g • Corr. ${isfStr} • Target ${settings.targetGlucoseMgDl}",
+                                        text = "I:C 1:${icrStr}g$slotSuffix • Corr. ${isfStr} • Target ${settings.targetGlucoseMgDl}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

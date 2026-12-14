@@ -9,6 +9,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.therapyDataStore by preferencesDataStore(name = "glucopulse_preferences")
 
@@ -21,6 +23,7 @@ class TherapyPreferences(private val context: Context) {
         val TARGET_GLUCOSE = intPreferencesKey("target_glucose_mgdl")
         val ROUNDING_STEP = stringPreferencesKey("rounding_step")
         val INSULIN_DURATION_HOURS = intPreferencesKey("insulin_duration_hours")
+        val CARB_RATIO_SCHEDULES = stringPreferencesKey("carb_ratio_schedules_json")
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -31,13 +34,15 @@ class TherapyPreferences(private val context: Context) {
         val step = runCatching {
             PenRoundingStep.valueOf(prefs[Keys.ROUNDING_STEP] ?: defaults.roundingStep.name)
         }.getOrDefault(defaults.roundingStep)
+        val schedules = decodeSchedulesJson(prefs[Keys.CARB_RATIO_SCHEDULES])
         TherapySettings(
             glucoseUnit = unit,
             carbRatioGramsPerUnit = prefs[Keys.CARB_RATIO] ?: defaults.carbRatioGramsPerUnit,
             correctionFactorMgDlPerUnit = prefs[Keys.CORRECTION_FACTOR] ?: defaults.correctionFactorMgDlPerUnit,
             targetGlucoseMgDl = prefs[Keys.TARGET_GLUCOSE] ?: defaults.targetGlucoseMgDl,
             roundingStep = step,
-            insulinDurationHours = (prefs[Keys.INSULIN_DURATION_HOURS] ?: defaults.insulinDurationHours).coerceIn(3, 6)
+            insulinDurationHours = (prefs[Keys.INSULIN_DURATION_HOURS] ?: defaults.insulinDurationHours).coerceIn(3, 6),
+            carbRatioSchedules = schedules
         )
     }
 
@@ -56,7 +61,8 @@ class TherapyPreferences(private val context: Context) {
         correctionFactorMgDlPerUnit: Double,
         targetGlucoseMgDl: Int,
         roundingStep: PenRoundingStep,
-        glucoseUnit: GlucoseUnit
+        glucoseUnit: GlucoseUnit,
+        carbRatioSchedules: List<CarbRatioSchedule> = emptyList()
     ) {
         context.therapyDataStore.edit {
             it[Keys.CARB_RATIO] = carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
@@ -64,6 +70,7 @@ class TherapyPreferences(private val context: Context) {
             it[Keys.TARGET_GLUCOSE] = targetGlucoseMgDl.coerceIn(70, 200)
             it[Keys.ROUNDING_STEP] = roundingStep.name
             it[Keys.GLUCOSE_UNIT] = glucoseUnit.name
+            it[Keys.CARB_RATIO_SCHEDULES] = encodeSchedulesJson(carbRatioSchedules)
         }
     }
 
@@ -71,5 +78,59 @@ class TherapyPreferences(private val context: Context) {
         context.therapyDataStore.edit {
             it[Keys.INSULIN_DURATION_HOURS] = hours.coerceIn(3, 6)
         }
+    }
+
+    private fun encodeSchedulesJson(schedules: List<CarbRatioSchedule>): String {
+        val arr = JSONArray()
+        schedules
+            .filter {
+                it.label.isNotBlank() &&
+                    it.startMinutes in 0 until CarbRatioSchedule.MINUTES_PER_DAY &&
+                    it.endMinutes in 0 until CarbRatioSchedule.MINUTES_PER_DAY &&
+                    it.startMinutes != it.endMinutes
+            }
+            .take(CarbRatioSchedule.MAX_SCHEDULES)
+            .sortedBy { it.startMinutes }
+            .forEach { slot ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", slot.id.trim().ifBlank { "${slot.startMinutes}_${slot.endMinutes}" }.take(64))
+                        put("label", slot.label.trim().take(40))
+                        put("startMinutes", slot.startMinutes)
+                        put("endMinutes", slot.endMinutes)
+                        put("carbRatioGramsPerUnit", slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0))
+                    }
+                )
+            }
+        return arr.toString()
+    }
+
+    private fun decodeSchedulesJson(raw: String?): List<CarbRatioSchedule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val label = obj.optString("label").trim().take(40)
+                val start = obj.optInt("startMinutes", -1)
+                val end = obj.optInt("endMinutes", -1)
+                val ratio = obj.optDouble("carbRatioGramsPerUnit", -1.0)
+                if (label.isEmpty() ||
+                    start !in 0 until CarbRatioSchedule.MINUTES_PER_DAY ||
+                    end !in 0 until CarbRatioSchedule.MINUTES_PER_DAY ||
+                    start == end ||
+                    ratio !in 1.0..100.0
+                ) {
+                    return@mapNotNull null
+                }
+                CarbRatioSchedule(
+                    id = obj.optString("id").trim().ifBlank { "${start}_${end}" }.take(64),
+                    label = label,
+                    startMinutes = start,
+                    endMinutes = end,
+                    carbRatioGramsPerUnit = ratio
+                )
+            }.take(CarbRatioSchedule.MAX_SCHEDULES).sortedBy { it.startMinutes }
+        }.getOrDefault(emptyList())
     }
 }

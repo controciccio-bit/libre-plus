@@ -109,6 +109,30 @@ data class FirestoreMealLog(
 
 @Keep
 @IgnoreExtraProperties
+data class FirestoreCarbRatioSchedule(
+    val id: String = "",
+    val label: String = "",
+    val startMinutes: Long = 0L,
+    val endMinutes: Long = 0L,
+    val carbRatioGramsPerUnit: Double = 10.0
+) {
+    fun toDomain(): CarbRatioSchedule? {
+        val cleanLabel = label.trim().take(40)
+        val start = startMinutes.toInt().coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1)
+        val end = endMinutes.toInt().coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1)
+        if (cleanLabel.isEmpty() || start == end) return null
+        return CarbRatioSchedule(
+            id = id.trim().ifBlank { "${start}_${end}" }.take(64),
+            label = cleanLabel,
+            startMinutes = start,
+            endMinutes = end,
+            carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
 data class FirestoreTherapySettings(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -118,6 +142,7 @@ data class FirestoreTherapySettings(
     val targetGlucoseMgDl: Long = 110L,
     val roundingStep: String = PenRoundingStep.HALF.name,
     val insulinDurationHours: Long = 5L,
+    val carbRatioSchedules: List<FirestoreCarbRatioSchedule> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -127,13 +152,18 @@ data class FirestoreTherapySettings(
             ?: defaults.glucoseUnit
         val step = PenRoundingStep.entries.firstOrNull { it.name == roundingStep }
             ?: defaults.roundingStep
+        val cleanSchedules = carbRatioSchedules
+            .mapNotNull { it.toDomain() }
+            .take(CarbRatioSchedule.MAX_SCHEDULES)
+            .sortedBy { it.startMinutes }
         return TherapySettings(
             glucoseUnit = unit,
             carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
             correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
             targetGlucoseMgDl = targetGlucoseMgDl.toInt().coerceIn(70, 200),
             roundingStep = step,
-            insulinDurationHours = insulinDurationHours.toInt().coerceIn(3, 6)
+            insulinDurationHours = insulinDurationHours.toInt().coerceIn(3, 6),
+            carbRatioSchedules = cleanSchedules
         )
     }
 }

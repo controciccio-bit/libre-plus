@@ -23,14 +23,115 @@ enum class DoseCategory(val labelIt: String, val shortLabel: String) {
     MEAL_ONLY("Solo Pasto / Nota", "Pasto")
 }
 
+data class CarbRatioSchedule(
+    val id: String = "",
+    val label: String,
+    val startMinutes: Int,
+    val endMinutes: Int,
+    val carbRatioGramsPerUnit: Double
+) {
+    fun containsMinute(minuteOfDay: Int): Boolean {
+        val normalized = ((minuteOfDay % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+        val start = startMinutes.coerceIn(0, MINUTES_PER_DAY - 1)
+        val end = endMinutes.coerceIn(0, MINUTES_PER_DAY - 1)
+        if (start == end) return false
+        return if (start < end) {
+            normalized in start until end
+        } else {
+            normalized >= start || normalized < end
+        }
+    }
+
+    fun durationMinutes(): Int {
+        val start = startMinutes.coerceIn(0, MINUTES_PER_DAY - 1)
+        val end = endMinutes.coerceIn(0, MINUTES_PER_DAY - 1)
+        return when {
+            start == end -> MINUTES_PER_DAY
+            end > start -> end - start
+            else -> (MINUTES_PER_DAY - start) + end
+        }
+    }
+
+    fun formatTimeRange(): String = "${formatMinutes(startMinutes)} – ${formatMinutes(endMinutes)}"
+
+    companion object {
+        const val MINUTES_PER_DAY = 24 * 60
+        const val MAX_SCHEDULES = 12
+
+        fun formatMinutes(minutes: Int): String {
+            val normalized = ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+            val hour = normalized / 60
+            val minute = normalized % 60
+            return String.format(Locale.US, "%02d:%02d", hour, minute)
+        }
+    }
+}
+
+object CarbRatioPresets {
+    fun standardDaySchedules(baseRatio: Double): List<CarbRatioSchedule> {
+        val safeRatio = baseRatio.coerceIn(1.0, 100.0)
+        return listOf(
+            CarbRatioSchedule(
+                id = "preset_colazione",
+                label = "Colazione",
+                startMinutes = 6 * 60,
+                endMinutes = 11 * 60,
+                carbRatioGramsPerUnit = safeRatio
+            ),
+            CarbRatioSchedule(
+                id = "preset_pranzo",
+                label = "Pranzo",
+                startMinutes = 11 * 60,
+                endMinutes = 16 * 60,
+                carbRatioGramsPerUnit = safeRatio
+            ),
+            CarbRatioSchedule(
+                id = "preset_cena",
+                label = "Cena",
+                startMinutes = 16 * 60,
+                endMinutes = 23 * 60,
+                carbRatioGramsPerUnit = safeRatio
+            ),
+            CarbRatioSchedule(
+                id = "preset_notte",
+                label = "Notte",
+                startMinutes = 23 * 60,
+                endMinutes = 6 * 60,
+                carbRatioGramsPerUnit = safeRatio
+            )
+        )
+    }
+}
+
 data class TherapySettings(
     val glucoseUnit: GlucoseUnit = GlucoseUnit.MG_DL,
     val carbRatioGramsPerUnit: Double = 10.0,
     val correctionFactorMgDlPerUnit: Double = 50.0,
     val targetGlucoseMgDl: Int = 110,
     val roundingStep: PenRoundingStep = PenRoundingStep.HALF,
-    val insulinDurationHours: Int = 5
-)
+    val insulinDurationHours: Int = 5,
+    val carbRatioSchedules: List<CarbRatioSchedule> = emptyList()
+) {
+    fun resolveActiveScheduleForTimestamp(
+        timestampMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): CarbRatioSchedule? {
+        if (carbRatioSchedules.isEmpty()) return null
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = timestampMillis }
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return carbRatioSchedules
+            .filter { it.carbRatioGramsPerUnit in 1.0..100.0 && it.containsMinute(minuteOfDay) }
+            .minByOrNull { it.durationMinutes() }
+    }
+
+    fun resolveCarbRatioForTimestamp(
+        timestampMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): Double {
+        val active = resolveActiveScheduleForTimestamp(timestampMillis, timeZone)
+        return (active?.carbRatioGramsPerUnit ?: carbRatioGramsPerUnit).coerceIn(1.0, 100.0)
+    }
+}
 
 data class ReferenceBolusEstimate(
     val mealUnits: Double,
@@ -68,10 +169,13 @@ object BolusCalculator {
     fun calculateReference(
         carbsGrams: Double,
         currentGlucoseMgDl: Int?,
-        settings: TherapySettings
+        settings: TherapySettings,
+        timestampMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
     ): ReferenceBolusEstimate {
-        val mealU = if (carbsGrams > 0.0 && settings.carbRatioGramsPerUnit > 0.0) {
-            carbsGrams / settings.carbRatioGramsPerUnit
+        val effectiveCarbRatio = settings.resolveCarbRatioForTimestamp(timestampMillis, timeZone)
+        val mealU = if (carbsGrams > 0.0 && effectiveCarbRatio > 0.0) {
+            carbsGrams / effectiveCarbRatio
         } else {
             0.0
         }

@@ -4,8 +4,10 @@ import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.ActiveInsulinCalculator
 import com.example.data.BolusCalculator
+import com.example.data.CarbRatioSchedule
 import com.example.data.DiaryTimestampHelper
 import com.example.data.DoseCategory
+import com.example.data.FirestoreCarbRatioSchedule
 import com.example.data.FirestoreMealLog
 import com.example.data.FirestoreTherapySettings
 import com.example.data.GlucoseUnit
@@ -232,12 +234,78 @@ class GlucoPulseLogicTest {
             correctionFactorMgDlPerUnit = 40.0,
             targetGlucoseMgDl = 105L,
             roundingStep = "ONE",
-            insulinDurationHours = 99L
+            insulinDurationHours = 99L,
+            carbRatioSchedules = listOf(
+                FirestoreCarbRatioSchedule(
+                    id = "s1",
+                    label = "Colazione",
+                    startMinutes = 360L,
+                    endMinutes = 660L,
+                    carbRatioGramsPerUnit = 7.5
+                ),
+                FirestoreCarbRatioSchedule(
+                    id = "invalid_empty",
+                    label = "   ",
+                    startMinutes = 0L,
+                    endMinutes = 60L,
+                    carbRatioGramsPerUnit = 10.0
+                )
+            )
         )
         val mappedSettings = cloudSettings.toTherapySettings()
         assertEquals(GlucoseUnit.MG_DL, mappedSettings.glucoseUnit)
         assertEquals(PenRoundingStep.ONE, mappedSettings.roundingStep)
         assertEquals(6, mappedSettings.insulinDurationHours)
         assertEquals(105, mappedSettings.targetGlucoseMgDl)
+        assertEquals(1, mappedSettings.carbRatioSchedules.size)
+        assertEquals("Colazione", mappedSettings.carbRatioSchedules.first().label)
+        assertEquals(7.5, mappedSettings.carbRatioSchedules.first().carbRatioGramsPerUnit, 0.001)
+    }
+
+    @Test
+    fun carbRatioSchedules_resolveActiveDayAndOvernightSlotsAndFallback() {
+        val romeTz = TimeZone.getTimeZone("Europe/Rome")
+        val settings = TherapySettings(
+            carbRatioGramsPerUnit = 10.0,
+            correctionFactorMgDlPerUnit = 50.0,
+            targetGlucoseMgDl = 110,
+            roundingStep = PenRoundingStep.HALF,
+            carbRatioSchedules = listOf(
+                CarbRatioSchedule("c", "Colazione", 6 * 60, 11 * 60, 8.0),
+                CarbRatioSchedule("p", "Pranzo", 11 * 60, 15 * 60, 12.0),
+                CarbRatioSchedule("n", "Notte", 23 * 60, 6 * 60, 15.0)
+            )
+        )
+
+        fun tsAt(hour: Int, minute: Int): Long = Calendar.getInstance(romeTz).apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 14, hour, minute, 0)
+        }.timeInMillis
+
+        // 08:30 -> Colazione (8.0)
+        assertEquals("Colazione", settings.resolveActiveScheduleForTimestamp(tsAt(8, 30), romeTz)?.label)
+        assertEquals(8.0, settings.resolveCarbRatioForTimestamp(tsAt(8, 30), romeTz), 0.001)
+
+        // Boundary 11:00 -> Pranzo (12.0), not Colazione
+        assertEquals("Pranzo", settings.resolveActiveScheduleForTimestamp(tsAt(11, 0), romeTz)?.label)
+        assertEquals(12.0, settings.resolveCarbRatioForTimestamp(tsAt(11, 0), romeTz), 0.001)
+
+        // Overnight 02:15 -> Notte (15.0)
+        assertEquals("Notte", settings.resolveActiveScheduleForTimestamp(tsAt(2, 15), romeTz)?.label)
+        assertEquals(15.0, settings.resolveCarbRatioForTimestamp(tsAt(2, 15), romeTz), 0.001)
+
+        // Gap at 18:00 -> fallback to base ratio (10.0)
+        assertNull(settings.resolveActiveScheduleForTimestamp(tsAt(18, 0), romeTz))
+        assertEquals(10.0, settings.resolveCarbRatioForTimestamp(tsAt(18, 0), romeTz), 0.001)
+
+        // BolusCalculator uses morning 1:8 ratio (48g / 8 = 6.0 U)
+        val morningEstimate = BolusCalculator.calculateReference(
+            carbsGrams = 48.0,
+            currentGlucoseMgDl = null,
+            settings = settings,
+            timestampMillis = tsAt(8, 30),
+            timeZone = romeTz
+        )
+        assertEquals(6.0, morningEstimate.mealUnits, 0.01)
     }
 }

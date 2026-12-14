@@ -106,7 +106,8 @@ class GlucoPulseRepository(
                                 correctionFactorMgDlPerUnit = cloud.correctionFactorMgDlPerUnit,
                                 targetGlucoseMgDl = cloud.targetGlucoseMgDl,
                                 roundingStep = cloud.roundingStep,
-                                glucoseUnit = cloud.glucoseUnit
+                                glucoseUnit = cloud.glucoseUnit,
+                                carbRatioSchedules = cloud.carbRatioSchedules
                             )
                             preferences.setInsulinDurationHours(cloud.insulinDurationHours)
                             cloud
@@ -327,14 +328,17 @@ class GlucoPulseRepository(
         correctionFactorMgDlPerUnit: Double,
         targetGlucoseMgDl: Int,
         roundingStep: PenRoundingStep,
-        glucoseUnit: GlucoseUnit
+        glucoseUnit: GlucoseUnit,
+        carbRatioSchedules: List<CarbRatioSchedule> = emptyList()
     ): Result<Unit> {
+        val cleanSchedules = sanitizeSchedules(carbRatioSchedules)
         preferences.saveParameters(
             carbRatioGramsPerUnit = carbRatioGramsPerUnit,
             correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
             targetGlucoseMgDl = targetGlucoseMgDl,
             roundingStep = roundingStep,
-            glucoseUnit = glucoseUnit
+            glucoseUnit = glucoseUnit,
+            carbRatioSchedules = cleanSchedules
         )
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
         return try {
@@ -348,7 +352,8 @@ class GlucoPulseRepository(
                 correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
                 targetGlucoseMgDl = targetGlucoseMgDl.coerceIn(70, 200),
                 roundingStep = roundingStep,
-                insulinDurationHours = currentDuration
+                insulinDurationHours = currentDuration,
+                carbRatioSchedules = cleanSchedules
             )
             val existing = docRef.get().await()
             if (existing.exists()) {
@@ -360,6 +365,7 @@ class GlucoPulseRepository(
                         "targetGlucoseMgDl" to updated.targetGlucoseMgDl.toLong(),
                         "roundingStep" to updated.roundingStep.name,
                         "insulinDurationHours" to updated.insulinDurationHours.toLong(),
+                        "carbRatioSchedules" to serializeSchedules(cleanSchedules),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -447,6 +453,7 @@ class GlucoPulseRepository(
         userId: String,
         settings: TherapySettings
     ): Map<String, Any> {
+        val cleanSchedules = sanitizeSchedules(settings.carbRatioSchedules)
         return mapOf(
             "userId" to userId,
             "glucoseUnit" to settings.glucoseUnit.name,
@@ -455,8 +462,40 @@ class GlucoPulseRepository(
             "targetGlucoseMgDl" to settings.targetGlucoseMgDl.coerceIn(70, 200).toLong(),
             "roundingStep" to settings.roundingStep.name,
             "insulinDurationHours" to settings.insulinDurationHours.coerceIn(3, 6).toLong(),
+            "carbRatioSchedules" to serializeSchedules(cleanSchedules),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
+    }
+
+    private fun sanitizeSchedules(schedules: List<CarbRatioSchedule>): List<CarbRatioSchedule> {
+        return schedules
+            .mapNotNull { slot ->
+                val cleanLabel = slot.label.trim().take(40)
+                val start = slot.startMinutes.coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1)
+                val end = slot.endMinutes.coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1)
+                if (cleanLabel.isEmpty() || start == end) return@mapNotNull null
+                CarbRatioSchedule(
+                    id = slot.id.trim().ifBlank { "${start}_${end}" }.take(64),
+                    label = cleanLabel,
+                    startMinutes = start,
+                    endMinutes = end,
+                    carbRatioGramsPerUnit = slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+                )
+            }
+            .take(CarbRatioSchedule.MAX_SCHEDULES)
+            .sortedBy { it.startMinutes }
+    }
+
+    private fun serializeSchedules(schedules: List<CarbRatioSchedule>): List<Map<String, Any>> {
+        return schedules.take(CarbRatioSchedule.MAX_SCHEDULES).map { slot ->
+            mapOf(
+                "id" to slot.id.trim().ifBlank { "${slot.startMinutes}_${slot.endMinutes}" }.take(64),
+                "label" to slot.label.trim().ifBlank { "Fascia" }.take(40),
+                "startMinutes" to slot.startMinutes.coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1).toLong(),
+                "endMinutes" to slot.endMinutes.coerceIn(0, CarbRatioSchedule.MINUTES_PER_DAY - 1).toLong(),
+                "carbRatioGramsPerUnit" to slot.carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+            )
+        }
     }
 }

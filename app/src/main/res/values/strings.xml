@@ -14,7 +14,7 @@
     <string name="guide_title">Come usare GlucoPulse</string>
     <string name="guide_subtitle">Guida rapida in 4 passaggi</string>
     <string name="guide_step1_title">Imposta i tuoi Parametri</string>
-    <string name="guide_step1_body">Al primo avvio apri la scheda Parametri e inserisci i valori del tuo piano terapeutico: Rapporto Insulina/Carboidrati (I:C), Fattore di Correzione, Glicemia Target, arrotondamento penna (0.5 U o 1.0 U) e unità (mg/dL o mmol/L).</string>
+    <string name="guide_step1_body">Al primo avvio apri la scheda Parametri e inserisci i valori del tuo piano terapeutico: Rapporto Insulina/Carboidrati (I:C) base o per fascia oraria, Fattore di Correzione, Glicemia Target, arrotondamento penna (0.5 U o 1.0 U) e unità (mg/dL o mmol/L).</string>
     <string name="guide_step2_title">Fotografa o descrivi il pasto</string>
     <string name="guide_step2_body">Nella scheda Analizza scatta una foto del piatto, scegli un\'immagine dalla galleria oppure scrivi cosa mangi (es. \"80 g di pasta al pomodoro\"). Inserisci facoltativamente la glicemia attuale e una nota (sport, attività), poi premi Analizza Carboidrati e Insulina.</string>
     <string name="guide_step3_title">Leggi stima e curva glicemica</string>

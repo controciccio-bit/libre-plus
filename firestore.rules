@@ -52,6 +52,20 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidCarbRatioSchedule(item) {
+      return item is map &&
+             item.keys().hasAll(['id', 'label', 'startMinutes', 'endMinutes', 'carbRatioGramsPerUnit']) &&
+             item.keys().hasOnly(['id', 'label', 'startMinutes', 'endMinutes', 'carbRatioGramsPerUnit']) &&
+             item.id is string && item.id.size() >= 1 && item.id.size() <= 64 &&
+             item.label is string && item.label.size() >= 1 && item.label.size() <= 40 &&
+             item.startMinutes is int && item.startMinutes >= 0 && item.startMinutes <= 1439 &&
+             item.endMinutes is int && item.endMinutes >= 0 && item.endMinutes <= 1439 &&
+             item.startMinutes != item.endMinutes &&
+             item.carbRatioGramsPerUnit is number &&
+             item.carbRatioGramsPerUnit >= 1 &&
+             item.carbRatioGramsPerUnit <= 100;
+    }
+
     function isValidTherapySettings(data, userId) {
       return data.userId is string &&
              data.userId == userId &&
@@ -69,6 +83,12 @@ service cloud.firestore {
              data.insulinDurationHours is int &&
              data.insulinDurationHours >= 3 &&
              data.insulinDurationHours <= 6 &&
+             (!('carbRatioSchedules' in data) || (
+               data.carbRatioSchedules is list &&
+               data.carbRatioSchedules.size() <= 12 &&
+               (data.carbRatioSchedules.size() == 0 || isValidCarbRatioSchedule(data.carbRatioSchedules[0])) &&
+               (data.carbRatioSchedules.size() <= 1 || isValidCarbRatioSchedule(data.carbRatioSchedules[data.carbRatioSchedules.size() - 1]))
+             )) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -155,6 +175,7 @@ service cloud.firestore {
                          'targetGlucoseMgDl',
                          'roundingStep',
                          'insulinDurationHours',
+                         'carbRatioSchedules',
                          'createdAt',
                          'updatedAt'
                        ]) &&
@@ -172,6 +193,7 @@ service cloud.firestore {
                          'targetGlucoseMgDl',
                          'roundingStep',
                          'insulinDurationHours',
+                         'carbRatioSchedules',
                          'updatedAt'
                        ]);
 

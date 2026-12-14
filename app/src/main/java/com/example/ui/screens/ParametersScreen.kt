@@ -48,10 +48,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.BolusCalculator
+import com.example.data.CarbRatioPresets
+import com.example.data.CarbRatioSchedule
 import com.example.data.GlucoseUnit
 import com.example.data.PenRoundingStep
 import com.example.data.TherapySettings
 import com.example.ui.GlucoUiState
+import com.example.ui.components.CarbRatioScheduleEditorDialog
+import com.example.ui.components.CarbRatioSchedulesCard
 import com.example.ui.theme.LocalGlucoseColors
 import java.util.Locale
 
@@ -65,7 +69,8 @@ fun ParametersScreen(
         correctionFactorMgDlPerUnit: Double,
         targetGlucoseMgDl: Int,
         roundingStep: PenRoundingStep,
-        glucoseUnit: GlucoseUnit
+        glucoseUnit: GlucoseUnit,
+        carbRatioSchedules: List<CarbRatioSchedule>
     ) -> Unit,
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -88,6 +93,11 @@ fun ParametersScreen(
     var selectedUnit by remember(settings.glucoseUnit) {
         mutableStateOf(settings.glucoseUnit)
     }
+    var schedules by remember(settings.carbRatioSchedules) {
+        mutableStateOf(settings.carbRatioSchedules)
+    }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var editingSchedule by remember { mutableStateOf<CarbRatioSchedule?>(null) }
 
     val parsedIcr = icRatioText.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
         ?: settings.carbRatioGramsPerUnit
@@ -95,20 +105,47 @@ fun ParametersScreen(
         ?: settings.correctionFactorMgDlPerUnit
     val parsedTarget = targetText.toIntOrNull()?.coerceIn(70, 200) ?: settings.targetGlucoseMgDl
 
-    val previewSettings = remember(parsedIcr, parsedIsf, parsedTarget, selectedRounding, selectedUnit) {
+    val previewSettings = remember(
+        parsedIcr,
+        parsedIsf,
+        parsedTarget,
+        selectedRounding,
+        selectedUnit,
+        schedules
+    ) {
         TherapySettings(
             glucoseUnit = selectedUnit,
             carbRatioGramsPerUnit = parsedIcr,
             correctionFactorMgDlPerUnit = parsedIsf,
             targetGlucoseMgDl = parsedTarget,
-            roundingStep = selectedRounding
+            roundingStep = selectedRounding,
+            carbRatioSchedules = schedules
         )
+    }
+    val activeSlot = remember(previewSettings) {
+        previewSettings.resolveActiveScheduleForTimestamp()
+    }
+    val activeEffectiveRatio = remember(previewSettings) {
+        previewSettings.resolveCarbRatioForTimestamp()
     }
     val referenceEstimate = remember(previewSettings) {
         BolusCalculator.calculateReference(
             carbsGrams = 60.0,
             currentGlucoseMgDl = 160,
             settings = previewSettings
+        )
+    }
+
+    val persistWithSchedules: (List<CarbRatioSchedule>) -> Unit = { updatedSchedules ->
+        val sorted = updatedSchedules.sortedBy { it.startMinutes }
+        schedules = sorted
+        onSaveParameters(
+            parsedIcr,
+            parsedIsf,
+            parsedTarget,
+            selectedRounding,
+            selectedUnit,
+            sorted
         )
     }
 
@@ -221,8 +258,10 @@ fun ParametersScreen(
                         OutlinedTextField(
                             value = icRatioText,
                             onValueChange = { icRatioText = it },
-                            label = { Text("Rapporto Insulina/Carboidrati (g CHO per 1 U)") },
-                            supportingText = { Text("Esempio: 10 significa che 1 unità copre 10 g di carboidrati") },
+                            label = { Text("Rapporto I:C base / predefinito (g CHO per 1 U)") },
+                            supportingText = {
+                                Text("Esempio: 10 significa 1 U ogni 10 g CHO (usato fuori dalle fasce orarie)")
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
@@ -308,7 +347,8 @@ fun ParametersScreen(
                                     isf,
                                     target,
                                     selectedRounding,
-                                    selectedUnit
+                                    selectedUnit,
+                                    schedules
                                 )
                             },
                             modifier = Modifier
@@ -325,6 +365,32 @@ fun ParametersScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                CarbRatioSchedulesCard(
+                    schedules = schedules,
+                    baseCarbRatio = parsedIcr,
+                    activeScheduleId = activeSlot?.id,
+                    activeEffectiveRatio = activeEffectiveRatio,
+                    onLoadTypicalPresets = {
+                        persistWithSchedules(CarbRatioPresets.standardDaySchedules(parsedIcr))
+                    },
+                    onAddScheduleClick = {
+                        editingSchedule = null
+                        showScheduleDialog = true
+                    },
+                    onEditScheduleClick = { slot ->
+                        editingSchedule = slot
+                        showScheduleDialog = true
+                    },
+                    onDeleteScheduleClick = { slot ->
+                        persistWithSchedules(schedules.filterNot { it.id == slot.id })
+                    },
+                    onClearAllSchedulesClick = {
+                        persistWithSchedules(emptyList())
+                    }
+                )
             }
 
             item {
@@ -352,9 +418,11 @@ fun ParametersScreen(
                         }
 
                         Text(
-                            text = "Con un pasto da 60 g di carboidrati e glicemia pre-pasto a ${
+                            text = "Con un pasto da 60 g di carboidrati, glicemia a ${
                                 BolusCalculator.formatGlucose(160, selectedUnit)
-                            }:",
+                            } e I:C attivo ora (1:${formatDecimal(activeEffectiveRatio)}g${
+                                activeSlot?.let { " – ${it.label}" } ?: " – Base"
+                            }):",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -422,6 +490,27 @@ fun ParametersScreen(
                     }
                 }
             }
+        }
+
+        if (showScheduleDialog) {
+            CarbRatioScheduleEditorDialog(
+                initialSlot = editingSchedule,
+                defaultRatio = parsedIcr,
+                onDismiss = {
+                    showScheduleDialog = false
+                    editingSchedule = null
+                },
+                onConfirm = { savedSlot ->
+                    val updated = if (editingSchedule == null) {
+                        schedules + savedSlot
+                    } else {
+                        schedules.map { if (it.id == savedSlot.id) savedSlot else it }
+                    }
+                    persistWithSchedules(updated)
+                    showScheduleDialog = false
+                    editingSchedule = null
+                }
+            )
         }
     }
 }
