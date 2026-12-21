@@ -56,7 +56,9 @@ data class MealLogEntity(
     val hypoRecheckReminderScheduled: Boolean = false,
     val structuredNotes: String = "",
     val predictedGlucose2hMgDl: Int? = null,
-    val syncPending: Boolean = false
+    val syncPending: Boolean = false,
+    val ketonesMmolL: Double? = null,
+    val illnessDetails: String = ""
 ) {
     fun effectiveImmediateUnits(): Double {
         if (!isExtendedBolus) return insulinUnits
@@ -146,7 +148,7 @@ interface MealLogDao {
 
 @Database(
     entities = [MealLogEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(GlucoTypeConverters::class)
@@ -197,6 +199,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN ketonesMmolL REAL")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN illnessDetails TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -204,7 +213,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "glucopulse_local.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { INSTANCE = it }
             }

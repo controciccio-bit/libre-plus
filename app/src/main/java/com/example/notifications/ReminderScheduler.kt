@@ -27,6 +27,8 @@ import kotlin.math.abs
 object ReminderScheduler {
     const val CHANNEL_EXTENDED_BOLUS = "extended_bolus_reminders"
     const val CHANNEL_GLUCOSE_CHECK = "glucose_check_reminders"
+    const val CHANNEL_CONTEXTUAL_ADVICE = "contextual_advice_tips"
+    const val CHANNEL_DEVICE_REMINDERS = "device_change_reminders"
 
     const val ACTION_SECOND_PART_TRIGGER = "com.example.action.SECOND_PART_TRIGGER"
     const val ACTION_SECOND_PART_REPEAT = "com.example.action.SECOND_PART_REPEAT"
@@ -35,6 +37,10 @@ object ReminderScheduler {
     const val ACTION_SECOND_PART_SKIP = "com.example.action.SECOND_PART_SKIP"
     const val ACTION_GLUCOSE_2H_TRIGGER = "com.example.action.GLUCOSE_2H_TRIGGER"
     const val ACTION_HYPO_RECHECK_TRIGGER = "com.example.action.HYPO_RECHECK_TRIGGER"
+    const val ACTION_SENSOR_REMINDER_TRIGGER = "com.example.action.SENSOR_REMINDER_TRIGGER"
+    const val ACTION_SITE_REMINDER_TRIGGER = "com.example.action.SITE_REMINDER_TRIGGER"
+    const val ACTION_SENSOR_REPLACED_NOW = "com.example.action.SENSOR_REPLACED_NOW"
+    const val ACTION_SITE_REPLACED_NOW = "com.example.action.SITE_REPLACED_NOW"
 
     const val EXTRA_CLOUD_ID = "extra_cloud_id"
     const val EXTRA_USER_ID = "extra_user_id"
@@ -44,6 +50,8 @@ object ReminderScheduler {
     const val EXTRA_OPEN_GLUCOSE_2H_CLOUD_ID = "extra_open_glucose_2h_cloud_id"
     const val EXTRA_OPEN_HYPO_RECHECK_CLOUD_ID = "extra_open_hypo_recheck_cloud_id"
     const val EXTRA_OPEN_DIARY = "extra_open_diary"
+    const val EXTRA_OPEN_ADVICE = "extra_open_advice"
+    const val EXTRA_OPEN_SETTINGS = "extra_open_settings"
 
     private const val REPEAT_REQUEST_CODE_OFFSET = 5_000
 
@@ -65,8 +73,24 @@ object ReminderScheduler {
         ).apply {
             description = "Promemoria facoltativo per controllare e registrare la glicemia 2 ore dopo il pasto."
         }
+        val adviceChannel = NotificationChannel(
+            CHANNEL_CONTEXTUAL_ADVICE,
+            "Osservazioni contestuali",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Avvisi informativi non ripetuti sui pattern osservati nei dati."
+        }
+        val deviceChannel = NotificationChannel(
+            CHANNEL_DEVICE_REMINDERS,
+            "Promemoria sensore e ago/set",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Avvisi personali per sostituzione sensore, ago penna o set microinfusore."
+        }
         nm.createNotificationChannel(bolusChannel)
         nm.createNotificationChannel(glucoseChannel)
+        nm.createNotificationChannel(adviceChannel)
+        nm.createNotificationChannel(deviceChannel)
     }
 
     fun secondPartNotificationId(cloudId: String): Int =
@@ -338,7 +362,161 @@ object ReminderScheduler {
                     if (!exact) allExact = false
                 }
             }
+        val deviceConfig = runCatching {
+            com.example.data.TherapyPreferences(context).getDeviceReminderConfig()
+        }.getOrNull()
+        if (deviceConfig != null) {
+            if (!rescheduleDeviceReminders(context, deviceConfig, nowMillis, notifyIfOverdue = true)) {
+                allExact = false
+            }
+        }
         return allExact
+    }
+
+    private const val SENSOR_REMINDER_ID = 140_001
+    private const val SITE_REMINDER_ID = 140_002
+
+    fun rescheduleDeviceReminders(
+        context: Context,
+        config: com.example.data.DeviceReminderConfig,
+        nowMillis: Long = System.currentTimeMillis(),
+        notifyIfOverdue: Boolean = false
+    ): Boolean {
+        ensureChannels(context)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val plan = com.example.data.DeviceReminderPlanner.plan(config, nowMillis)
+        var allExact = true
+
+        cancelDeviceAlarm(context, alarmManager, ACTION_SENSOR_REMINDER_TRIGGER, SENSOR_REMINDER_ID)
+        when (val s = plan.sensorStatus) {
+            is com.example.data.DeviceReminderPlanStatus.Scheduled -> {
+                val pending = buildDeviceReminderPending(context, ACTION_SENSOR_REMINDER_TRIGGER, SENSOR_REMINDER_ID)
+                if (!scheduleAlarmSafely(alarmManager, s.triggerAtMillis, pending)) allExact = false
+            }
+            is com.example.data.DeviceReminderPlanStatus.Overdue -> {
+                if (notifyIfOverdue) {
+                    showDeviceReminderNotification(
+                        context = context,
+                        kind = com.example.data.DeviceReminderKind.SENSOR_EXPIRY,
+                        isOverdue = true,
+                        siteIsInfusionSet = config.siteIsInfusionSet
+                    )
+                }
+            }
+            else -> Unit
+        }
+
+        cancelDeviceAlarm(context, alarmManager, ACTION_SITE_REMINDER_TRIGGER, SITE_REMINDER_ID)
+        when (val s = plan.siteStatus) {
+            is com.example.data.DeviceReminderPlanStatus.Scheduled -> {
+                val pending = buildDeviceReminderPending(context, ACTION_SITE_REMINDER_TRIGGER, SITE_REMINDER_ID)
+                if (!scheduleAlarmSafely(alarmManager, s.triggerAtMillis, pending)) allExact = false
+            }
+            is com.example.data.DeviceReminderPlanStatus.Overdue -> {
+                if (notifyIfOverdue) {
+                    showDeviceReminderNotification(
+                        context = context,
+                        kind = com.example.data.DeviceReminderKind.NEEDLE_OR_SITE_CHANGE,
+                        isOverdue = true,
+                        siteIsInfusionSet = config.siteIsInfusionSet
+                    )
+                }
+            }
+            else -> Unit
+        }
+        return allExact
+    }
+
+    internal fun cancelDeviceNotification(context: Context, kind: com.example.data.DeviceReminderKind) {
+        val id = if (kind == com.example.data.DeviceReminderKind.SENSOR_EXPIRY) SENSOR_REMINDER_ID else SITE_REMINDER_ID
+        NotificationManagerCompat.from(context).cancel(id)
+    }
+
+    private fun cancelDeviceAlarm(context: Context, alarmManager: AlarmManager, action: String, reqId: Int) {
+        val intent = Intent(context, ReminderReceiver::class.java).apply { this.action = action }
+        PendingIntent.getBroadcast(
+            context,
+            reqId,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )?.let {
+            alarmManager.cancel(it)
+            it.cancel()
+        }
+    }
+
+    private fun buildDeviceReminderPending(context: Context, action: String, reqId: Int): PendingIntent {
+        val intent = Intent(context, ReminderReceiver::class.java).apply { this.action = action }
+        return PendingIntent.getBroadcast(
+            context,
+            reqId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    internal fun showDeviceReminderNotification(
+        context: Context,
+        kind: com.example.data.DeviceReminderKind,
+        isOverdue: Boolean,
+        siteIsInfusionSet: Boolean
+    ) {
+        ensureChannels(context)
+        val notifId = if (kind == com.example.data.DeviceReminderKind.SENSOR_EXPIRY) SENSOR_REMINDER_ID else SITE_REMINDER_ID
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_SETTINGS, true)
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val replaceAction = if (kind == com.example.data.DeviceReminderKind.SENSOR_EXPIRY) {
+            ACTION_SENSOR_REPLACED_NOW
+        } else {
+            ACTION_SITE_REPLACED_NOW
+        }
+        val replacePending = PendingIntent.getBroadcast(
+            context,
+            notifId + 100,
+            Intent(context, ReminderReceiver::class.java).apply { action = replaceAction },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = when (kind) {
+            com.example.data.DeviceReminderKind.SENSOR_EXPIRY ->
+                if (isOverdue) "Scadenza sensore raggiunta" else "Promemoria cambio sensore"
+            com.example.data.DeviceReminderKind.NEEDLE_OR_SITE_CHANGE -> {
+                val targetLabel = if (siteIsInfusionSet) "set infusione" else "ago penna"
+                if (isOverdue) "Cambio $targetLabel scaduto" else "Promemoria cambio $targetLabel"
+            }
+        }
+        val body = when (kind) {
+            com.example.data.DeviceReminderKind.SENSOR_EXPIRY ->
+                "È previsto il termine/cambio del sensore glicemico. Verifica e sostituisci quando opportuno."
+            com.example.data.DeviceReminderKind.NEEDLE_OR_SITE_CHANGE ->
+                if (siteIsInfusionSet) "Ricordati di sostituire il set/cannula del microinfusore secondo il tuo piano."
+                else "Ricordati di cambiare regolarmente l'ago della penna."
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_DEVICE_REMINDERS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentPending)
+            .addAction(0, "Segna sostituito ora", replacePending)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        }
     }
 
     internal fun showSecondPartNotification(
@@ -465,6 +643,39 @@ object ReminderScheduler {
             .setContentIntent(contentPending)
             .build()
 
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        }
+    }
+
+    fun showContextualAdviceNotification(
+        context: Context,
+        signature: String,
+        title: String,
+        message: String
+    ) {
+        if (!com.example.data.AdviceSafetyValidator.isSafe(message)) return
+        ensureChannels(context)
+        val notifId = 120_000 + abs(signature.hashCode() % 15_000)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ADVICE, true)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_CONTEXTUAL_ADVICE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, notification)
         }

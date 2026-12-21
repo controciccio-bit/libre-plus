@@ -59,15 +59,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import com.example.data.ImportedSensorEvent
+import com.example.data.SensorEventCodec
+
 @Composable
 fun HistoricalSensorSummaryCard(
     readings: List<SensorReading>,
     glucoseUnit: GlucoseUnit,
+    importedEvents: List<ImportedSensorEvent> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    if (readings.isEmpty()) return
-    val summary = remember(readings) { SensorImportParser.buildHistoricalSummary(readings) } ?: return
-    val latest = readings.maxByOrNull { it.timestampMillis } ?: return
+    if (readings.isEmpty() && importedEvents.isEmpty()) return
+    val summary = remember(readings) { SensorImportParser.buildHistoricalSummary(readings) }
+    val latest = remember(readings) { readings.maxByOrNull { it.timestampMillis } }
+    val eventsSummary = remember(importedEvents) { SensorEventCodec.summarizeByType(importedEvents) }
     val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.ITALY) }
     val chartReadings = remember(readings) {
@@ -104,7 +109,11 @@ fun HistoricalSensorSummaryCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${numFmt.format(summary.count)} letture (${SensorImportParser.formatDateRangeIt(summary.firstTimestampMillis, summary.lastTimestampMillis)})",
+                        text = if (summary != null) {
+                            "${numFmt.format(summary.count)} letture (${SensorImportParser.formatDateRangeIt(summary.firstTimestampMillis, summary.lastTimestampMillis)})"
+                        } else {
+                            "${numFmt.format(importedEvents.size)} eventi CSV storici"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -151,29 +160,54 @@ fun HistoricalSensorSummaryCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MetricPill(
-                    label = "Media storica",
-                    value = BolusCalculator.formatGlucose(summary.averageMgDl, glucoseUnit),
-                    modifier = Modifier.weight(1f)
-                )
-                MetricPill(
-                    label = "In target (70–180)",
-                    value = "${summary.timeInRangePercent}%",
-                    modifier = Modifier.weight(1f)
-                )
-                MetricPill(
-                    label = "Min / Max",
-                    value = "${BolusCalculator.formatGlucose(summary.minMgDl, glucoseUnit)} / ${BolusCalculator.formatGlucose(summary.maxMgDl, glucoseUnit)}",
-                    modifier = Modifier.weight(1f)
-                )
+            if (summary != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricPill(
+                        label = "Media storica",
+                        value = BolusCalculator.formatGlucose(summary.averageMgDl, glucoseUnit),
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricPill(
+                        label = "In target (70–180)",
+                        value = "${summary.timeInRangePercent}%",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricPill(
+                        label = "Min / Max",
+                        value = "${BolusCalculator.formatGlucose(summary.minMgDl, glucoseUnit)} / ${BolusCalculator.formatGlucose(summary.maxMgDl, glucoseUnit)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (eventsSummary.isNotEmpty()) {
+                val summaryLine = eventsSummary.entries
+                    .filter { it.value > 0 }
+                    .joinToString(" • ") { "${it.key.labelIt}: ${numFmt.format(it.value)}" }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Eventi CSV importati: $summaryLine",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
 
             Text(
-                text = "Ultima lettura nel file: ${BolusCalculator.formatGlucose(latest.glucoseMgDl, glucoseUnit)} ${latest.trendArrow} (${dateFmt.format(Date(latest.timestampMillis))}). Solo storico per diario, grafici e report — mai usata per calcolo bolo, insulina attiva o ipo.",
+                text = buildString {
+                    if (latest != null) {
+                        append("Ultima lettura nel file: ${BolusCalculator.formatGlucose(latest.glucoseMgDl, glucoseUnit)} ${latest.trendArrow} (${dateFmt.format(Date(latest.timestampMillis))}). ")
+                    }
+                    append("Solo storico per diario, grafici, statistiche e report — mai usati per calcolo bolo, insulina attiva o ipo.")
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -249,6 +249,8 @@ object BackupManager {
             if (log.hypoRecheckReminderScheduled) put("hypoRecheckReminderScheduled", true)
             if (log.structuredNotes.isNotBlank()) put("structuredNotes", log.structuredNotes)
             log.predictedGlucose2hMgDl?.let { put("predictedGlucose2hMgDl", it) }
+            log.ketonesMmolL?.takeIf { !it.isNaN() && it in 0.0..15.0 }?.let { put("ketonesMmolL", it) }
+            if (log.illnessDetails.isNotBlank()) put("illnessDetails", log.illnessDetails.trim().take(300))
         }
     }
 
@@ -305,7 +307,9 @@ object BackupManager {
                     hypoRecheckAtMillis = obj.optLongOrNull("hypoRecheckAtMillis")?.takeIf { it > 0L },
                     hypoRecheckReminderScheduled = obj.optBoolean("hypoRecheckReminderScheduled", false),
                     structuredNotes = obj.optString("structuredNotes").trim().take(100),
-                    predictedGlucose2hMgDl = obj.optIntOrNull("predictedGlucose2hMgDl")?.takeIf { it in 20..600 }
+                    predictedGlucose2hMgDl = obj.optIntOrNull("predictedGlucose2hMgDl")?.takeIf { it in 20..600 },
+                    ketonesMmolL = obj.optDoubleOrNull("ketonesMmolL")?.takeIf { !it.isNaN() && it in 0.0..15.0 },
+                    illnessDetails = obj.optString("illnessDetails").trim().take(300)
                 )
             )
         }
@@ -344,6 +348,8 @@ object DiaryCsvExporter {
             "glicemia_ricontrollo_15m_mgdl",
             "orario_ricontrollo_15m",
             "note_strutturate",
+            "chetoni_mmoll",
+            "dettagli_malattia",
             "nota"
         ).joinToString(",")
 
@@ -382,6 +388,8 @@ object DiaryCsvExporter {
                     log.hypoRecheckGlucoseMgDl?.toString().orEmpty(),
                     log.hypoRecheckAtMillis?.let { isoFmt.format(Date(it)) }.orEmpty(),
                     log.structuredNotes,
+                    log.ketonesMmolL?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
+                    log.illnessDetails,
                     log.note
                 ).joinToString(",") { escapeCsv(it) }
                 appendLine(row)

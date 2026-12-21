@@ -41,8 +41,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.Check
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
+import com.example.data.ImportedEventType
 import com.example.data.LastImportedSensorFile
 import com.example.data.LibreViewDownloadHelper
 import com.example.data.SensorImportDiagnostics
@@ -107,6 +111,7 @@ fun SensorImportCard(
     glucoseUnit: GlucoseUnit,
     downloadFolderLabel: String?,
     lastImportedFile: LastImportedSensorFile?,
+    importedEventsSummary: Map<ImportedEventType, Int> = emptyMap(),
     onLibreViewDownloadClick: () -> Unit,
     onChangeDownloadFolderClick: () -> Unit,
     onRevokeDownloadFolderClick: () -> Unit,
@@ -116,6 +121,7 @@ fun SensorImportCard(
 ) {
     val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.ITALY) }
+    val totalEventsCount = remember(importedEventsSummary) { importedEventsSummary.values.sum() }
 
     Card(
         shape = MaterialTheme.shapes.large,
@@ -237,6 +243,26 @@ fun SensorImportCard(
                 }
             }
 
+            if (totalEventsCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val eventSummaryText = remember(importedEventsSummary) {
+                        importedEventsSummary.entries
+                            .filter { it.value > 0 }
+                            .joinToString(" • ") { "${it.key.labelIt}: ${numFmt.format(it.value)}" }
+                    }
+                    Text(
+                        text = "Eventi CSV salvati (solo storico): $eventSummaryText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -251,7 +277,7 @@ fun SensorImportCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Scegli file CSV / JSON")
                 }
-                if (readingsCount > 0) {
+                if (readingsCount > 0 || totalEventsCount > 0) {
                     OutlinedButton(
                         onClick = onClearSensorDataClick,
                         modifier = Modifier.testTag("clear_sensor_data_btn")
@@ -307,21 +333,33 @@ fun SensorImportProgressDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SensorImportPreviewDialog(
     fileName: String,
     preview: SensorImportPreview,
     selectedPeriod: SensorImportPeriod,
     selectedLimit: Int,
+    selectedEventTypes: Set<ImportedEventType> = preview.detectedEventTypes,
     onSelectPeriod: (SensorImportPeriod) -> Unit,
     onSelectLimit: (Int) -> Unit,
+    onToggleEventType: (ImportedEventType) -> Unit = {},
     onConfirmImport: () -> Unit,
     onCancel: () -> Unit
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.ITALY) }
     val countInPeriod = preview.countForPeriod(selectedPeriod)
-    val willTrim = countInPeriod > selectedLimit
-    val expectedImported = minOf(countInPeriod, selectedLimit)
+    val glucoseSelected = ImportedEventType.GLUCOSE_SENSOR in selectedEventTypes
+    val willTrim = glucoseSelected && countInPeriod > selectedLimit
+    val expectedImported = preview.totalSelectedCountForPeriod(
+        period = selectedPeriod,
+        selectedTypes = selectedEventTypes,
+        glucoseLimit = selectedLimit
+    )
+    val periodEventCounts = preview.eventCountsForPeriod(selectedPeriod)
+    val availableTypes = remember(preview) {
+        ImportedEventType.entries.filter { (preview.eventCountsAll[it] ?: 0) > 0 }
+    }
 
     AlertDialog(
         onDismissRequest = onCancel,
@@ -425,33 +463,70 @@ fun SensorImportPreviewDialog(
                 ) {
                     SensorImportPeriod.entries.forEach { period ->
                         val count = preview.countForPeriod(period)
+                        val totalAllInPeriod = preview.eventCountsForPeriod(period).values.sum()
+                        val displayCount = if (count > 0) count else totalAllInPeriod
                         FilterChip(
                             selected = selectedPeriod == period,
                             onClick = { onSelectPeriod(period) },
-                            label = { Text("${period.labelIt} (${numFmt.format(count)})") },
+                            label = { Text("${period.labelIt} (${numFmt.format(displayCount)})") },
                             modifier = Modifier.testTag("sensor_period_${period.name.lowercase(Locale.ROOT)}")
                         )
                     }
                 }
 
-                Text(
-                    text = "Limite massimo letture salvate",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SensorImportParser.LIMIT_PRESETS.forEach { preset ->
-                        FilterChip(
-                            selected = selectedLimit == preset,
-                            onClick = { onSelectLimit(preset) },
-                            label = { Text(numFmt.format(preset)) },
-                            modifier = Modifier.testTag("sensor_limit_$preset")
-                        )
+                if (availableTypes.isNotEmpty()) {
+                    Text(
+                        text = "Tipi di dati da importare",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableTypes.forEach { type ->
+                            val typeCount = periodEventCounts[type] ?: 0
+                            val isSelected = type in selectedEventTypes
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onToggleEventType(type) },
+                                leadingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                label = { Text("${type.labelIt} (${numFmt.format(typeCount)})") },
+                                modifier = Modifier.testTag("sensor_type_${type.name.lowercase(Locale.ROOT)}")
+                            )
+                        }
+                    }
+                }
+
+                if (glucoseSelected) {
+                    Text(
+                        text = "Limite massimo letture glucosio salvate",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SensorImportParser.LIMIT_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = selectedLimit == preset,
+                                onClick = { onSelectLimit(preset) },
+                                label = { Text(numFmt.format(preset)) },
+                                modifier = Modifier.testTag("sensor_limit_$preset")
+                            )
+                        }
                     }
                 }
 
@@ -462,7 +537,7 @@ fun SensorImportPreviewDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Nel periodo scelto ci sono ${numFmt.format(countInPeriod)} letture: saranno conservate le ${numFmt.format(selectedLimit)} più recenti (${numFmt.format(countInPeriod - selectedLimit)} più vecchie escluse).",
+                            text = "Nel periodo scelto ci sono ${numFmt.format(countInPeriod)} letture sensore: saranno conservate le ${numFmt.format(selectedLimit)} più recenti (${numFmt.format(countInPeriod - selectedLimit)} più vecchie escluse).",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(10.dp)
@@ -472,21 +547,22 @@ fun SensorImportPreviewDialog(
 
                 val skippedParts = buildList {
                     if (preview.metadataLinesSkipped > 0) add("${numFmt.format(preview.metadataLinesSkipped)} righe servizio")
-                    if (preview.nonGlucoseRows > 0) add("${numFmt.format(preview.nonGlucoseRows)} senza glucosio")
-                    if (preview.duplicateTimestamps > 0) add("${numFmt.format(preview.duplicateTimestamps)} duplicati")
+                    if (preview.nonGlucoseRows > 0) add("${numFmt.format(preview.nonGlucoseRows)} righe non-sensore")
+                    if (preview.duplicateTimestamps > 0) add("${numFmt.format(preview.duplicateTimestamps)} duplicati glucosio")
+                    if (preview.duplicateEventsCount > 0) add("${numFmt.format(preview.duplicateEventsCount)} duplicati eventi")
                     if (preview.invalidDateRows > 0) add("${numFmt.format(preview.invalidDateRows)} date non valide")
                     if (preview.invalidValueRows > 0) add("${numFmt.format(preview.invalidValueRows)} valori fuori scala")
                 }
                 if (skippedParts.isNotEmpty()) {
                     Text(
-                        text = "Righe escluse durante la scansione: ${skippedParts.joinToString(", ")}.",
+                        text = "Dettaglio scansione (duplicati esclusi automaticamente): ${skippedParts.joinToString(", ")}.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 Text(
-                    text = "Pronte da importare: ${numFmt.format(expectedImported)} letture.",
+                    text = "Pronti da importare (solo storico/statistiche): ${numFmt.format(expectedImported)} elementi.",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold
                 )

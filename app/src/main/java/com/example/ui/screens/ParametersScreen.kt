@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BolusCalculator
 import com.example.data.CarbRatioPresets
 import com.example.data.CarbRatioSchedule
+import com.example.data.DeviceReminderConfig
+import com.example.data.EmergencyCardData
 import com.example.data.ExtendedBolusPreset
 import com.example.data.FavoriteMeal
 import com.example.data.GlucoseUnit
@@ -60,10 +62,12 @@ import com.example.ui.components.BackupRestoreCard
 import com.example.ui.components.CarbRatioScheduleEditorDialog
 import com.example.ui.components.CarbRatioSchedulesCard
 import com.example.ui.components.DeliveryAndSafetySettingsCard
+import com.example.ui.components.DeviceRemindersCard
 import com.example.ui.components.ExtendedBolusPresetsCard
 import com.example.ui.components.FavoriteMealsCard
 import com.example.ui.components.ParameterHistoryCard
 import com.example.ui.components.PdfReportCard
+import com.example.ui.components.PersonalEmergencyCardSection
 import com.example.ui.components.SensorImportCard
 import com.example.ui.theme.LocalGlucoseColors
 import java.util.Locale
@@ -101,6 +105,11 @@ fun ParametersScreen(
     onRevokeLibreViewFolderClick: () -> Unit = {},
     onImportSensorFileClick: () -> Unit = {},
     onClearSensorDataClick: () -> Unit = {},
+    onSaveDeviceReminderConfig: (DeviceReminderConfig) -> Unit = {},
+    onMarkSensorReplacedNow: () -> Unit = {},
+    onMarkSiteReplacedNow: () -> Unit = {},
+    onSaveEmergencyCard: (EmergencyCardData) -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -488,6 +497,9 @@ fun ParametersScreen(
             }
 
             item {
+                val importedSummary = remember(uiState.importedSensorEvents) {
+                    com.example.data.SensorEventCodec.summarizeByType(uiState.importedSensorEvents)
+                }
                 SensorImportCard(
                     readingsCount = uiState.sensorReadings.size,
                     latestReading = uiState.sensorReadings.firstOrNull(),
@@ -496,11 +508,29 @@ fun ParametersScreen(
                     glucoseUnit = settings.glucoseUnit,
                     downloadFolderLabel = uiState.libreViewFolderLabel,
                     lastImportedFile = uiState.libreViewLastImportedFile,
+                    importedEventsSummary = importedSummary,
                     onLibreViewDownloadClick = onLibreViewDownloadClick,
                     onChangeDownloadFolderClick = onChangeLibreViewFolderClick,
                     onRevokeDownloadFolderClick = onRevokeLibreViewFolderClick,
                     onImportFileClick = onImportSensorFileClick,
                     onClearSensorDataClick = onClearSensorDataClick
+                )
+            }
+
+            item {
+                DeviceRemindersCard(
+                    config = uiState.deviceReminderConfig,
+                    onSaveConfig = onSaveDeviceReminderConfig,
+                    onMarkSensorReplacedNow = onMarkSensorReplacedNow,
+                    onMarkSiteReplacedNow = onMarkSiteReplacedNow,
+                    onRequestNotificationPermission = onRequestNotificationPermission
+                )
+            }
+
+            item {
+                PersonalEmergencyCardSection(
+                    cardData = uiState.emergencyCardData,
+                    onSaveCard = onSaveEmergencyCard
                 )
             }
 

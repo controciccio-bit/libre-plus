@@ -8,6 +8,7 @@ import java.io.BufferedReader
 import java.io.StringReader
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.EnumMap
 import java.util.Locale
 import java.util.TimeZone
 import java.util.TreeMap
@@ -90,12 +91,37 @@ data class SensorImportPreview(
     val nonGlucoseRows: Int,
     val invalidDateRows: Int,
     val invalidValueRows: Int,
-    val duplicateTimestamps: Int
+    val duplicateTimestamps: Int,
+    val detectedEventTypes: Set<ImportedEventType> = setOf(ImportedEventType.GLUCOSE_SENSOR),
+    val eventCountsAll: Map<ImportedEventType, Int> = emptyMap(),
+    val eventCounts14Days: Map<ImportedEventType, Int> = emptyMap(),
+    val eventCounts90Days: Map<ImportedEventType, Int> = emptyMap(),
+    val duplicateEventsCount: Int = 0
 ) {
     fun countForPeriod(period: SensorImportPeriod): Int = when (period) {
         SensorImportPeriod.LAST_14_DAYS -> countLast14Days
         SensorImportPeriod.LAST_90_DAYS -> countLast90Days
         SensorImportPeriod.ALL -> validCountTotal
+    }
+
+    fun eventCountsForPeriod(period: SensorImportPeriod): Map<ImportedEventType, Int> = when (period) {
+        SensorImportPeriod.LAST_14_DAYS -> eventCounts14Days
+        SensorImportPeriod.LAST_90_DAYS -> eventCounts90Days
+        SensorImportPeriod.ALL -> eventCountsAll
+    }
+
+    fun totalSelectedCountForPeriod(
+        period: SensorImportPeriod,
+        selectedTypes: Set<ImportedEventType>,
+        glucoseLimit: Int
+    ): Int {
+        val counts = eventCountsForPeriod(period)
+        var total = 0
+        for (type in selectedTypes) {
+            val c = counts[type] ?: 0
+            total += if (type == ImportedEventType.GLUCOSE_SENSOR) minOf(c, glucoseLimit) else c
+        }
+        return total
     }
 
     fun toDiagnostics(reason: String = "Anteprima completata"): SensorImportDiagnostics =
@@ -121,7 +147,10 @@ data class SensorImportResult(
     val maxStoredReadings: Int,
     val firstTimestampMillis: Long?,
     val lastTimestampMillis: Long?,
-    val convertedFromMmol: Boolean
+    val convertedFromMmol: Boolean,
+    val importedEvents: List<ImportedSensorEvent> = emptyList(),
+    val duplicateEventsCount: Int = 0,
+    val selectedEventTypes: Set<ImportedEventType> = ImportedEventType.entries.toSet()
 )
 
 data class SensorMergeResult(
@@ -173,8 +202,31 @@ object SensorImportParser {
         val scanGlucoseCol: Int,
         val genericGlucoseCol: Int,
         val trendCol: Int,
-        val detectedUnit: DetectedGlucoseUnit
-    )
+        val detectedUnit: DetectedGlucoseUnit,
+        val stripGlucoseCol: Int = -1,
+        val stripDetectedUnit: DetectedGlucoseUnit = DetectedGlucoseUnit.MG_DL,
+        val rapidInsulinCol: Int = -1,
+        val nonNumericRapidInsulinCol: Int = -1,
+        val basalInsulinCol: Int = -1,
+        val nonNumericBasalInsulinCol: Int = -1,
+        val carbsGramsCol: Int = -1,
+        val carbsServingsCol: Int = -1,
+        val nonNumericFoodCol: Int = -1,
+        val notesCol: Int = -1,
+        val ketonesCol: Int = -1
+    ) {
+        fun availableEventTypes(): Set<ImportedEventType> = buildSet {
+            if (historicGlucoseCol >= 0 || scanGlucoseCol >= 0 || genericGlucoseCol >= 0) {
+                add(ImportedEventType.GLUCOSE_SENSOR)
+            }
+            if (stripGlucoseCol >= 0) add(ImportedEventType.STRIP_GLUCOSE)
+            if (rapidInsulinCol >= 0 || nonNumericRapidInsulinCol >= 0) add(ImportedEventType.RAPID_INSULIN)
+            if (basalInsulinCol >= 0 || nonNumericBasalInsulinCol >= 0) add(ImportedEventType.BASAL_INSULIN)
+            if (carbsGramsCol >= 0 || carbsServingsCol >= 0 || nonNumericFoodCol >= 0) add(ImportedEventType.CARBS)
+            if (notesCol >= 0) add(ImportedEventType.NOTE)
+            if (ketonesCol >= 0) add(ImportedEventType.KETONES)
+        }
+    }
 
     private data class PrioritizedReading(
         val reading: SensorReading,
@@ -367,7 +419,11 @@ object SensorImportParser {
                 nonGlucoseRows = 0,
                 invalidDateRows = parsed.invalidDateRows,
                 invalidValueRows = parsed.invalidValueRows,
-                duplicateTimestamps = parsed.duplicateTimestamps
+                duplicateTimestamps = parsed.duplicateTimestamps,
+                detectedEventTypes = setOf(ImportedEventType.GLUCOSE_SENSOR),
+                eventCountsAll = mapOf(ImportedEventType.GLUCOSE_SENSOR to parsed.readings.size),
+                eventCounts14Days = mapOf(ImportedEventType.GLUCOSE_SENSOR to c14),
+                eventCounts90Days = mapOf(ImportedEventType.GLUCOSE_SENSOR to c90)
             )
         }
 
@@ -383,12 +439,38 @@ object SensorImportParser {
         var invalidDateRows = 0
         var invalidValueRows = 0
         var duplicateTimestamps = 0
+        var duplicateEventsCount = 0
         var validCount = 0
+        var totalEventsCount = 0
         var minTs = Long.MAX_VALUE
         var maxTs = Long.MIN_VALUE
 
         val dayBuckets = HashMap<Long, Int>(2048)
+        val eventDayBuckets = EnumMap<ImportedEventType, HashMap<Long, Int>>(ImportedEventType::class.java)
         val recentSeen = LinkedHashSet<Long>(RECENT_DEDUP_WINDOW * 2)
+        val recentEventKeys = LinkedHashSet<String>(RECENT_DEDUP_WINDOW * 4)
+
+        fun recordEventForPreview(ev: ImportedSensorEvent) {
+            val key = ev.dedupKey()
+            if (recentEventKeys.contains(key)) {
+                duplicateEventsCount++
+                return
+            }
+            if (recentEventKeys.size >= RECENT_DEDUP_WINDOW * 2) {
+                val it = recentEventKeys.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            recentEventKeys.add(key)
+            totalEventsCount++
+            if (ev.timestampMillis < minTs) minTs = ev.timestampMillis
+            if (ev.timestampMillis > maxTs) maxTs = ev.timestampMillis
+            val day = ev.timestampMillis / MILLIS_PER_DAY
+            val map = eventDayBuckets.getOrPut(ev.type) { HashMap(512) }
+            map[day] = (map[day] ?: 0) + 1
+        }
 
         fun processCsvLine(rawLine: String) {
             linesRead++
@@ -416,8 +498,8 @@ object SensorImportParser {
                 return
             }
 
-            val rowResult = parseCsvDataRow(cleaned, currentHeader, dateParsers)
-            when (rowResult) {
+            val fullRow = parseCsvFullRow(cleaned, currentHeader, dateParsers)
+            when (val rowResult = fullRow.glucoseOutcome) {
                 RowParseOutcome.NonGlucose -> nonGlucoseRows++
                 RowParseOutcome.InvalidDate -> invalidDateRows++
                 RowParseOutcome.InvalidValue -> invalidValueRows++
@@ -442,6 +524,9 @@ object SensorImportParser {
                     }
                 }
             }
+            for (ev in fullRow.events) {
+                recordEventForPreview(ev)
+            }
         }
 
         processCsvLine(firstChunk)
@@ -463,7 +548,7 @@ object SensorImportParser {
             )
         }
 
-        if (validCount == 0) {
+        if (validCount == 0 && totalEventsCount == 0) {
             val reason = buildNoValidReadingsReason(
                 header = resolvedHeader,
                 nonGlucoseRows = nonGlucoseRows,
@@ -500,6 +585,35 @@ object SensorImportParser {
             if (day >= cutoff90Day) count90 += count
         }
 
+        val countsAll = LinkedHashMap<ImportedEventType, Int>()
+        val counts14 = LinkedHashMap<ImportedEventType, Int>()
+        val counts90 = LinkedHashMap<ImportedEventType, Int>()
+        if (validCount > 0) {
+            countsAll[ImportedEventType.GLUCOSE_SENSOR] = validCount
+            counts14[ImportedEventType.GLUCOSE_SENSOR] = count14
+            counts90[ImportedEventType.GLUCOSE_SENSOR] = count90
+        }
+        val detectedTypes = LinkedHashSet<ImportedEventType>()
+        if (validCount > 0 || resolvedHeader.historicGlucoseCol >= 0 || resolvedHeader.scanGlucoseCol >= 0 || resolvedHeader.genericGlucoseCol >= 0) {
+            detectedTypes.add(ImportedEventType.GLUCOSE_SENSOR)
+        }
+        for ((type, buckets) in eventDayBuckets) {
+            var sumAll = 0
+            var sum14 = 0
+            var sum90 = 0
+            buckets.forEach { (day, count) ->
+                sumAll += count
+                if (day >= cutoff14Day) sum14 += count
+                if (day >= cutoff90Day) sum90 += count
+            }
+            if (sumAll > 0) {
+                detectedTypes.add(type)
+                countsAll[type] = sumAll
+                counts14[type] = sum14
+                counts90[type] = sum90
+            }
+        }
+
         val formatLabel = if (resolvedHeader.historicGlucoseCol >= 0 || resolvedHeader.scanGlucoseCol >= 0) {
             "CSV LibreLink / LibreView"
         } else {
@@ -512,17 +626,23 @@ object SensorImportParser {
             headerLineNumber = resolvedHeader.lineNumber,
             headerPreview = resolvedHeader.rawPreview,
             detectedUnit = resolvedHeader.detectedUnit,
-            convertedFromMmol = resolvedHeader.detectedUnit == DetectedGlucoseUnit.MMOL_L,
+            convertedFromMmol = resolvedHeader.detectedUnit == DetectedGlucoseUnit.MMOL_L ||
+                (resolvedHeader.stripGlucoseCol >= 0 && resolvedHeader.stripDetectedUnit == DetectedGlucoseUnit.MMOL_L),
             validCountTotal = validCount,
             countLast14Days = count14,
             countLast90Days = count90,
-            firstTimestampMillis = minTs,
-            lastTimestampMillis = maxTs,
+            firstTimestampMillis = if (minTs == Long.MAX_VALUE) null else minTs,
+            lastTimestampMillis = if (maxTs == Long.MIN_VALUE) null else maxTs,
             metadataLinesSkipped = metadataLinesSkipped,
             nonGlucoseRows = nonGlucoseRows,
             invalidDateRows = invalidDateRows,
             invalidValueRows = invalidValueRows,
-            duplicateTimestamps = duplicateTimestamps
+            duplicateTimestamps = duplicateTimestamps,
+            detectedEventTypes = detectedTypes,
+            eventCountsAll = countsAll,
+            eventCounts14Days = counts14,
+            eventCounts90Days = counts90,
+            duplicateEventsCount = duplicateEventsCount
         )
     }
 
@@ -531,6 +651,7 @@ object SensorImportParser {
         period: SensorImportPeriod = SensorImportPeriod.ALL,
         maxStoredReadings: Int = DEFAULT_MAX_STORED_READINGS,
         referenceNowMillis: Long? = null,
+        selectedEventTypes: Set<ImportedEventType> = ImportedEventType.entries.toSet(),
         onProgress: ((linesRead: Int) -> Unit)? = null,
         isCancelled: () -> Boolean = { false }
     ): Result<SensorImportResult> = runCatching {
@@ -611,6 +732,7 @@ object SensorImportParser {
         var invalidDateRows = 0
         var invalidValueRows = 0
         var duplicateTimestamps = 0
+        var duplicateEventsCount = 0
         var outsidePeriodRows = 0
         var trimmedByLimitRows = 0
 
@@ -622,9 +744,13 @@ object SensorImportParser {
             null
         }
 
+        val wantSensorGlucose = ImportedEventType.GLUCOSE_SENSOR in selectedEventTypes
         val kept = TreeMap<Long, PrioritizedReading>()
+        val keptEvents = LinkedHashMap<String, ImportedSensorEvent>(512)
+        val maxEventsLimit = SensorEventCodec.MAX_CONFIGURABLE_EVENTS
 
         fun insertReading(reading: SensorReading, priority: Int) {
+            if (!wantSensorGlucose) return
             val ts = reading.timestampMillis
             if (cutoffMillis != null && ts < cutoffMillis) {
                 outsidePeriodRows++
@@ -654,6 +780,19 @@ object SensorImportParser {
             }
         }
 
+        fun insertEvent(ev: ImportedSensorEvent) {
+            if (ev.type !in selectedEventTypes) return
+            if (cutoffMillis != null && ev.timestampMillis < cutoffMillis) return
+            val key = ev.dedupKey()
+            if (keptEvents.containsKey(key)) {
+                duplicateEventsCount++
+                return
+            }
+            if (keptEvents.size < maxEventsLimit) {
+                keptEvents[key] = ev
+            }
+        }
+
         fun processCsvLine(rawLine: String) {
             linesRead++
             if (linesRead % PROGRESS_INTERVAL_LINES == 0) {
@@ -680,11 +819,15 @@ object SensorImportParser {
                 return
             }
 
-            when (val row = parseCsvDataRow(cleaned, currentHeader, dateParsers)) {
+            val fullRow = parseCsvFullRow(cleaned, currentHeader, dateParsers)
+            when (val row = fullRow.glucoseOutcome) {
                 RowParseOutcome.NonGlucose -> nonGlucoseRows++
                 RowParseOutcome.InvalidDate -> invalidDateRows++
                 RowParseOutcome.InvalidValue -> invalidValueRows++
                 is RowParseOutcome.Valid -> insertReading(row.reading, row.priority)
+            }
+            for (ev in fullRow.events) {
+                insertEvent(ev)
             }
         }
 
@@ -707,24 +850,32 @@ object SensorImportParser {
             )
         }
 
-        // If caller didn't supply referenceNowMillis, apply period filter relative to latest kept reading
+        // If caller didn't supply referenceNowMillis, apply period filter relative to latest kept item
         var sortedAsc = kept.values.map { it.reading }
-        if (period.days != null && cutoffMillis == null && sortedAsc.isNotEmpty()) {
-            val oldestKeptTs = kept.firstKey()
-            val latestTs = sortedAsc.last().timestampMillis
+        var filteredEvents = keptEvents.values.toList()
+        if (period.days != null && cutoffMillis == null && (sortedAsc.isNotEmpty() || filteredEvents.isNotEmpty())) {
+            val latestReadingTs = sortedAsc.lastOrNull()?.timestampMillis ?: 0L
+            val latestEventTs = filteredEvents.maxOfOrNull { it.timestampMillis } ?: 0L
+            val latestTs = maxOf(latestReadingTs, latestEventTs)
             val autoCutoff = computePeriodCutoffMillis(latestTs, period.days)
-            val filtered = sortedAsc.filter { it.timestampMillis >= autoCutoff }
-            outsidePeriodRows += (sortedAsc.size - filtered.size)
-            if (oldestKeptTs <= autoCutoff) {
-                outsidePeriodRows += trimmedByLimitRows
-                trimmedByLimitRows = 0
+            if (sortedAsc.isNotEmpty()) {
+                val oldestKeptTs = kept.firstKey()
+                val filtered = sortedAsc.filter { it.timestampMillis >= autoCutoff }
+                outsidePeriodRows += (sortedAsc.size - filtered.size)
+                if (oldestKeptTs <= autoCutoff) {
+                    outsidePeriodRows += trimmedByLimitRows
+                    trimmedByLimitRows = 0
+                }
+                sortedAsc = filtered
             }
-            sortedAsc = filtered
+            if (filteredEvents.isNotEmpty()) {
+                filteredEvents = filteredEvents.filter { it.timestampMillis >= autoCutoff }
+            }
         }
 
-        if (sortedAsc.isEmpty()) {
+        if (sortedAsc.isEmpty() && filteredEvents.isEmpty()) {
             val reason = if (outsidePeriodRows > 0) {
-                "Nessuna lettura trovata nel periodo selezionato (${period.labelIt}). Prova a scegliere un periodo più ampio."
+                "Nessun dato trovato nel periodo selezionato (${period.labelIt}). Prova a scegliere un periodo più ampio."
             } else {
                 buildNoValidReadingsReason(
                     header = resolvedHeader,
@@ -754,7 +905,13 @@ object SensorImportParser {
 
         val withArrows = attachTrendArrows(sortedAsc)
         val desc = withArrows.sortedByDescending { it.timestampMillis }
-        val convertedFromMmol = resolvedHeader.detectedUnit == DetectedGlucoseUnit.MMOL_L
+        val descEvents = filteredEvents.sortedByDescending { it.timestampMillis }
+        val convertedFromMmol = resolvedHeader.detectedUnit == DetectedGlucoseUnit.MMOL_L ||
+            (resolvedHeader.stripGlucoseCol >= 0 && resolvedHeader.stripDetectedUnit == DetectedGlucoseUnit.MMOL_L &&
+                descEvents.any { it.type == ImportedEventType.STRIP_GLUCOSE })
+
+        val firstTs = listOfNotNull(desc.lastOrNull()?.timestampMillis, descEvents.lastOrNull()?.timestampMillis).minOrNull()
+        val lastTs = listOfNotNull(desc.firstOrNull()?.timestampMillis, descEvents.firstOrNull()?.timestampMillis).maxOrNull()
 
         SensorImportResult(
             readings = desc,
@@ -775,9 +932,12 @@ object SensorImportParser {
             ),
             period = period,
             maxStoredReadings = safeLimit,
-            firstTimestampMillis = desc.lastOrNull()?.timestampMillis,
-            lastTimestampMillis = desc.firstOrNull()?.timestampMillis,
-            convertedFromMmol = convertedFromMmol
+            firstTimestampMillis = firstTs,
+            lastTimestampMillis = lastTs,
+            convertedFromMmol = convertedFromMmol,
+            importedEvents = descEvents,
+            duplicateEventsCount = duplicateEventsCount,
+            selectedEventTypes = selectedEventTypes
         )
     }
 
@@ -992,6 +1152,7 @@ object SensorImportParser {
         if (timeCol < 0) return null
 
         val recordTypeCol = headers.indexOfFirst { h -> isRecordTypeHeader(h) }
+        val stripGlucoseCol = headers.indexOfFirst { h -> isStripGlucoseHeader(h) }
         val historicGlucoseCol = headers.indexOfFirst { h -> isHistoricGlucoseHeader(h) }
         val scanGlucoseCol = headers.indexOfFirst { h -> isScanGlucoseHeader(h) }
         val genericGlucoseCol = if (historicGlucoseCol < 0 && scanGlucoseCol < 0) {
@@ -1000,10 +1161,22 @@ object SensorImportParser {
             -1
         }
 
+        val rapidInsulinCol = headers.indexOfFirst { h -> isRapidInsulinHeader(h) }
+        val nonNumericRapidInsulinCol = headers.indexOfFirst { h -> isNonNumericRapidInsulinHeader(h) }
+        val basalInsulinCol = headers.indexOfFirst { h -> isBasalInsulinHeader(h) }
+        val nonNumericBasalInsulinCol = headers.indexOfFirst { h -> isNonNumericBasalInsulinHeader(h) }
+        val carbsGramsCol = headers.indexOfFirst { h -> isCarbsGramsHeader(h) }
+        val carbsServingsCol = headers.indexOfFirst { h -> isCarbsServingsHeader(h) }
+        val nonNumericFoodCol = headers.indexOfFirst { h -> isNonNumericFoodHeader(h) }
+        val notesCol = headers.indexOfFirst { h -> isNotesHeader(h) }
+        val ketonesCol = headers.indexOfFirst { h -> isKetonesHeader(h) }
+
         val hasGlucoseColumn = (historicGlucoseCol >= 0 && historicGlucoseCol != timeCol) ||
             (scanGlucoseCol >= 0 && scanGlucoseCol != timeCol) ||
-            (genericGlucoseCol >= 0 && genericGlucoseCol != timeCol)
-        if (!hasGlucoseColumn) return null
+            (genericGlucoseCol >= 0 && genericGlucoseCol != timeCol) ||
+            (stripGlucoseCol >= 0 && stripGlucoseCol != timeCol)
+        val hasAnyEventColumn = rapidInsulinCol >= 0 || basalInsulinCol >= 0 || carbsGramsCol >= 0 || ketonesCol >= 0
+        if (!hasGlucoseColumn && !hasAnyEventColumn) return null
 
         val trendCol = headers.indexOfFirst { h ->
             h.contains("trend") || h.contains("freccia") || h.contains("direction") || h.contains("tendenza")
@@ -1015,6 +1188,11 @@ object SensorImportParser {
             if (genericGlucoseCol >= 0) add(headers[genericGlucoseCol])
         }
         val detectedUnit = detectUnitFromHeaders(glucoseHeaderTexts)
+        val stripUnit = if (stripGlucoseCol >= 0) {
+            detectUnitFromHeaders(listOf(headers[stripGlucoseCol]))
+        } else {
+            DetectedGlucoseUnit.MG_DL
+        }
 
         return CsvHeaderInfo(
             lineNumber = lineNumber,
@@ -1026,7 +1204,18 @@ object SensorImportParser {
             scanGlucoseCol = scanGlucoseCol,
             genericGlucoseCol = genericGlucoseCol,
             trendCol = trendCol,
-            detectedUnit = detectedUnit
+            detectedUnit = detectedUnit,
+            stripGlucoseCol = stripGlucoseCol,
+            stripDetectedUnit = stripUnit,
+            rapidInsulinCol = rapidInsulinCol,
+            nonNumericRapidInsulinCol = nonNumericRapidInsulinCol,
+            basalInsulinCol = basalInsulinCol,
+            nonNumericBasalInsulinCol = nonNumericBasalInsulinCol,
+            carbsGramsCol = carbsGramsCol,
+            carbsServingsCol = carbsServingsCol,
+            nonNumericFoodCol = nonNumericFoodCol,
+            notesCol = notesCol,
+            ketonesCol = ketonesCol
         )
     }
 
@@ -1090,14 +1279,81 @@ object SensorImportParser {
             h.contains("scansione glicemia")
     }
 
+    private fun isStripGlucoseHeader(h: String): Boolean {
+        if (h.contains("unit")) return false
+        return h.contains("striscia") ||
+            h.contains("strip glucose") ||
+            h.contains("test strip")
+    }
+
     private fun isGenericGlucoseHeader(h: String): Boolean {
-        if (h == "dati glucosio" || h == "glucose data" || h.contains("unit")) return false
+        if (h == "dati glucosio" || h == "glucose data" || h.contains("unit") ||
+            h.contains("striscia") || h.contains("strip")
+        ) return false
         return h.contains("glucose_mgdl") ||
             h.contains("glucose_mmol") ||
             h.contains("glicemia") ||
             h.contains("glucose") ||
             h.contains("glucosio") ||
             h == "sgv"
+    }
+
+    private fun isNonNumericRapidInsulinHeader(h: String): Boolean {
+        return (h.contains("non numeric") || h.contains("non-numeric")) &&
+            (h.contains("rapida") || h.contains("rapid"))
+    }
+
+    private fun isRapidInsulinHeader(h: String): Boolean {
+        if (isNonNumericRapidInsulinHeader(h) || h.contains("non numeric") || h.contains("non-numeric")) return false
+        return h.contains("insulina rapida") ||
+            h.contains("insulina ad azione rapida") ||
+            h.contains("rapid-acting insulin") ||
+            h.contains("rapid acting insulin") ||
+            h.contains("bolus insulin") ||
+            h.contains("insulina bolo")
+    }
+
+    private fun isNonNumericBasalInsulinHeader(h: String): Boolean {
+        return (h.contains("non numeric") || h.contains("non-numeric")) &&
+            (h.contains("prolungat") || h.contains("long-acting") || h.contains("long acting") || h.contains("basal"))
+    }
+
+    private fun isBasalInsulinHeader(h: String): Boolean {
+        if (isNonNumericBasalInsulinHeader(h) || h.contains("non numeric") || h.contains("non-numeric")) return false
+        return h.contains("insulina a effetto prolungato") ||
+            h.contains("insulina ad effetto prolungato") ||
+            h.contains("insulina ad azione prolungata") ||
+            h.contains("insulina basale") ||
+            h.contains("long-acting insulin") ||
+            h.contains("long acting insulin") ||
+            h.contains("basal insulin")
+    }
+
+    private fun isCarbsServingsHeader(h: String): Boolean {
+        return (h.contains("carboidrati") || h.contains("carbohydrate")) &&
+            (h.contains("porzion") || h.contains("serving"))
+    }
+
+    private fun isNonNumericFoodHeader(h: String): Boolean {
+        return h.contains("cibo non numerico") ||
+            h.contains("non-numeric food") ||
+            h.contains("non numeric food")
+    }
+
+    private fun isCarbsGramsHeader(h: String): Boolean {
+        if (isCarbsServingsHeader(h) || isNonNumericFoodHeader(h)) return false
+        return h.contains("carboidrati") ||
+            h.contains("carbohydrate") ||
+            h == "carbs" ||
+            h == "cho"
+    }
+
+    private fun isNotesHeader(h: String): Boolean {
+        return h == "note" || h == "notes" || h.contains("annotazion")
+    }
+
+    private fun isKetonesHeader(h: String): Boolean {
+        return h.contains("cheton") || h.contains("ketone")
     }
 
     private fun detectUnitFromHeaders(glucoseHeaders: List<String>): DetectedGlucoseUnit {
@@ -1116,19 +1372,39 @@ object SensorImportParser {
         data class Valid(val reading: SensorReading, val priority: Int) : RowParseOutcome
     }
 
-    private fun parseCsvDataRow(
+    private data class FullRowParseResult(
+        val glucoseOutcome: RowParseOutcome,
+        val events: List<ImportedSensorEvent>
+    )
+
+    private fun parseCsvFullRow(
         line: String,
         header: CsvHeaderInfo,
         dateParsers: DateParsers
-    ): RowParseOutcome {
+    ): FullRowParseResult {
         val cols = splitCsvLine(line, header.delimiter)
-        if (cols.size <= header.timeCol) return RowParseOutcome.InvalidDate
+        if (cols.size <= header.timeCol) return FullRowParseResult(RowParseOutcome.InvalidDate, emptyList())
 
         val historicRaw = cols.getOrNull(header.historicGlucoseCol)?.trim().orEmpty()
         val scanRaw = cols.getOrNull(header.scanGlucoseCol)?.trim().orEmpty()
         val genericRaw = cols.getOrNull(header.genericGlucoseCol)?.trim().orEmpty()
-        val recordTypeRaw = cols.getOrNull(header.recordTypeCol)?.trim().orEmpty().lowercase(Locale.ROOT)
+        val stripRaw = cols.getOrNull(header.stripGlucoseCol)?.trim().orEmpty()
+        val rapidRaw = cols.getOrNull(header.rapidInsulinCol)?.trim().orEmpty()
+        val nonNumRapidRaw = cols.getOrNull(header.nonNumericRapidInsulinCol)?.trim().orEmpty()
+        val basalRaw = cols.getOrNull(header.basalInsulinCol)?.trim().orEmpty()
+        val nonNumBasalRaw = cols.getOrNull(header.nonNumericBasalInsulinCol)?.trim().orEmpty()
+        val carbsRaw = cols.getOrNull(header.carbsGramsCol)?.trim().orEmpty()
+        val carbsServingsRaw = cols.getOrNull(header.carbsServingsCol)?.trim().orEmpty()
+        val nonNumFoodRaw = cols.getOrNull(header.nonNumericFoodCol)?.trim().orEmpty()
+        val notesRaw = cols.getOrNull(header.notesCol)?.trim().orEmpty()
+        val ketonesRaw = cols.getOrNull(header.ketonesCol)?.trim().orEmpty()
 
+        val hasAnyNonGlucoseData = stripRaw.isNotEmpty() || rapidRaw.isNotEmpty() || isTruthyFlag(nonNumRapidRaw) ||
+            basalRaw.isNotEmpty() || isTruthyFlag(nonNumBasalRaw) || carbsRaw.isNotEmpty() ||
+            carbsServingsRaw.isNotEmpty() || isTruthyFlag(nonNumFoodRaw) ||
+            notesRaw.isNotEmpty() || ketonesRaw.isNotEmpty()
+
+        val recordTypeRaw = cols.getOrNull(header.recordTypeCol)?.trim().orEmpty().lowercase(Locale.ROOT)
         val isScanType = recordTypeRaw == "1" || recordTypeRaw.contains("scansion") || recordTypeRaw.contains("scan")
         val isHistoricType = recordTypeRaw == "0" || recordTypeRaw.contains("storic") || recordTypeRaw.contains("historic")
 
@@ -1143,26 +1419,94 @@ object SensorImportParser {
             else -> null
         }
 
-        if (selectedValueAndPriority == null) {
-            return RowParseOutcome.NonGlucose
+        if (selectedValueAndPriority == null && !hasAnyNonGlucoseData) {
+            return FullRowParseResult(RowParseOutcome.NonGlucose, emptyList())
         }
 
         val tsRaw = cols[header.timeCol].trim()
-        val ts = dateParsers.parse(tsRaw) ?: return RowParseOutcome.InvalidDate
+        val ts = dateParsers.parse(tsRaw)
+            ?: return FullRowParseResult(RowParseOutcome.InvalidDate, emptyList())
 
-        val mgDl = parseGlucoseToMgDl(selectedValueAndPriority.first, header.detectedUnit)
-            ?: return RowParseOutcome.InvalidValue
-
-        val trend = if (header.trendCol in cols.indices) {
-            normalizeTrend(cols[header.trendCol])
+        val glucoseOutcome = if (selectedValueAndPriority == null) {
+            RowParseOutcome.NonGlucose
         } else {
-            ""
+            val mgDl = parseGlucoseToMgDl(selectedValueAndPriority.first, header.detectedUnit)
+            if (mgDl == null) {
+                RowParseOutcome.InvalidValue
+            } else {
+                val trend = if (header.trendCol in cols.indices) normalizeTrend(cols[header.trendCol]) else ""
+                RowParseOutcome.Valid(
+                    reading = SensorReading(timestampMillis = ts, glucoseMgDl = mgDl, trendArrow = trend),
+                    priority = selectedValueAndPriority.second
+                )
+            }
         }
 
-        return RowParseOutcome.Valid(
-            reading = SensorReading(timestampMillis = ts, glucoseMgDl = mgDl, trendArrow = trend),
-            priority = selectedValueAndPriority.second
-        )
+        val events = ArrayList<ImportedSensorEvent>(4)
+        if (stripRaw.isNotEmpty()) {
+            parseGlucoseToMgDl(stripRaw, header.stripDetectedUnit)?.let { stripMgDl ->
+                events.add(ImportedSensorEvent(ts, ImportedEventType.STRIP_GLUCOSE, stripMgDl.toDouble()))
+            }
+        }
+        val rapidVal = parseDecimalInRange(rapidRaw, minExclusive = 0.0, maxInclusive = 150.0)
+        if (rapidVal != null) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.RAPID_INSULIN, rapidVal))
+        } else if (isTruthyFlag(nonNumRapidRaw)) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.RAPID_INSULIN, null, "Insulina rapida (non numerica)"))
+        }
+
+        val basalVal = parseDecimalInRange(basalRaw, minExclusive = 0.0, maxInclusive = 200.0)
+        if (basalVal != null) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.BASAL_INSULIN, basalVal))
+        } else if (isTruthyFlag(nonNumBasalRaw)) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.BASAL_INSULIN, null, "Insulina basale (non numerica)"))
+        }
+
+        val carbsVal = parseDecimalInRange(carbsRaw, minExclusive = 0.0, maxInclusive = 600.0)
+        if (carbsVal != null) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.CARBS, carbsVal))
+        } else {
+            val servingsVal = parseDecimalInRange(carbsServingsRaw, minExclusive = 0.0, maxInclusive = 40.0)
+            if (servingsVal != null) {
+                events.add(ImportedSensorEvent(ts, ImportedEventType.CARBS, null, "$servingsVal porzioni"))
+            } else if (isTruthyFlag(nonNumFoodRaw)) {
+                events.add(ImportedSensorEvent(ts, ImportedEventType.CARBS, null, "Pasto (non numerico)"))
+            }
+        }
+
+        if (notesRaw.isNotEmpty()) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.NOTE, null, notesRaw.take(300)))
+        }
+        val ketonesVal = parseDecimalInRange(ketonesRaw, minInclusive = 0.0, maxInclusive = 20.0)
+        if (ketonesVal != null) {
+            events.add(ImportedSensorEvent(ts, ImportedEventType.KETONES, ketonesVal))
+        }
+
+        return FullRowParseResult(glucoseOutcome, events)
+    }
+
+    private fun isTruthyFlag(raw: String): Boolean {
+        val cleaned = raw.trim().trim('"').lowercase(Locale.ROOT)
+        if (cleaned.isEmpty() || cleaned == "0" || cleaned == "no" || cleaned == "false" || cleaned == "-") {
+            return false
+        }
+        return cleaned == "1" || cleaned == "si" || cleaned == "sì" || cleaned == "yes" || cleaned == "true" || cleaned.length > 1
+    }
+
+    private fun parseDecimalInRange(
+        raw: String,
+        minInclusive: Double? = null,
+        minExclusive: Double? = null,
+        maxInclusive: Double
+    ): Double? {
+        val normalized = raw.trim().trim('"').replace(",", ".")
+        if (normalized.isEmpty()) return null
+        val v = normalized.toDoubleOrNull() ?: return null
+        if (v.isNaN() || v.isInfinite()) return null
+        if (minInclusive != null && v < minInclusive) return null
+        if (minExclusive != null && v <= minExclusive) return null
+        if (v > maxInclusive) return null
+        return v
     }
 
     private fun parseGlucoseToMgDl(raw: String, unit: DetectedGlucoseUnit): Int? {

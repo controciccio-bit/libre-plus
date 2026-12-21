@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,9 +42,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,7 +95,9 @@ fun DiaryScreen(
         glucoseRaw: String,
         note: String,
         timestampMillis: Long,
-        structuredNotes: String
+        structuredNotes: String,
+        ketonesMmolL: Double?,
+        illnessDetails: String
     ) -> Unit,
     onUpdateMealLog: (
         originalEntry: MealLogEntity,
@@ -103,7 +109,9 @@ fun DiaryScreen(
         note: String,
         timestampMillis: Long,
         postMealGlucose2hRaw: String,
-        structuredNotes: String
+        structuredNotes: String,
+        ketonesMmolL: Double?,
+        illnessDetails: String
     ) -> Unit,
     onSecondPartAction: (MealLogEntity, SecondPartAction) -> Unit,
     onRecordGlucose2h: (MealLogEntity, String) -> Unit,
@@ -111,12 +119,22 @@ fun DiaryScreen(
     onDeleteLog: (MealLogEntity) -> Unit,
     onClearAll: () -> Unit,
     onExportCsv: (String) -> Unit,
+    openStatsRequested: Boolean = false,
+    onConsumeOpenStats: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalGlucoseColors.current
     val logs = uiState.mealLogs
     val dateFormatter = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
     val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Diario, 1 = Statistiche & Pattern
+    LaunchedEffect(openStatsRequested) {
+        if (openStatsRequested) {
+            selectedSubTab = 1
+            onConsumeOpenStats()
+        }
+    }
 
     var showManualDialog by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<MealLogEntity?>(null) }
@@ -160,6 +178,36 @@ fun DiaryScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedSubTab == 0,
+                        onClick = { selectedSubTab = 0 },
+                        label = { Text("Diario (${logs.size})") },
+                        modifier = Modifier.testTag("diary_subtab_entries")
+                    )
+                    FilterChip(
+                        selected = selectedSubTab == 1,
+                        onClick = { selectedSubTab = 1 },
+                        label = { Text("Statistiche & Pattern") },
+                        modifier = Modifier.testTag("diary_subtab_stats")
+                    )
+                }
+            }
+
+            if (selectedSubTab == 1) {
+                item {
+                    com.example.ui.components.StatisticsAndPatternsContent(
+                        sensorReadings = uiState.sensorReadings,
+                        importedEvents = uiState.importedSensorEvents,
+                        mealLogs = uiState.mealLogs,
+                        settings = uiState.settings
+                    )
+                }
+            } else {
             item {
                 Card(
                     shape = MaterialTheme.shapes.large,
@@ -222,11 +270,12 @@ fun DiaryScreen(
                 }
             }
 
-            if (uiState.sensorReadings.isNotEmpty()) {
+            if (uiState.sensorReadings.isNotEmpty() || uiState.importedSensorEvents.isNotEmpty()) {
                 item {
                     com.example.ui.components.HistoricalSensorSummaryCard(
                         readings = uiState.sensorReadings,
-                        glucoseUnit = uiState.settings.glucoseUnit
+                        glucoseUnit = uiState.settings.glucoseUnit,
+                        importedEvents = uiState.importedSensorEvents
                     )
                 }
             }
@@ -426,6 +475,22 @@ fun DiaryScreen(
                                                 )
                                             }
                                         }
+                                        entry.ketonesMmolL?.let { k ->
+                                            val kContainer = if (k >= 1.5) semantic.lowContainer else if (k >= 0.6) semantic.highContainer else MaterialTheme.colorScheme.surfaceVariant
+                                            val kColor = if (k >= 1.5) semantic.low else if (k >= 0.6) semantic.high else MaterialTheme.colorScheme.onSurfaceVariant
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = kContainer
+                                            ) {
+                                                Text(
+                                                    text = "Chetoni: ${String.format(Locale.ITALY, "%.1f", k)} mmol/L",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = kColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
                                     }
 
                                     val meta = buildString {
@@ -433,6 +498,10 @@ fun DiaryScreen(
                                         entry.glucoseMgDl?.let {
                                             append(" • ")
                                             append(BolusCalculator.formatGlucose(it, uiState.settings.glucoseUnit))
+                                        }
+                                        if (entry.illnessDetails.isNotBlank()) {
+                                            append(" • Malattia: ")
+                                            append(entry.illnessDetails)
                                         }
                                         if (entry.note.isNotBlank()) {
                                             append(" • ")
@@ -570,6 +639,7 @@ fun DiaryScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -577,9 +647,9 @@ fun DiaryScreen(
         MealLogEditorDialog(
             glucoseUnit = uiState.settings.glucoseUnit,
             onDismiss = { showManualDialog = false },
-            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, _, structuredNotes ->
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, _, structuredNotes, ketonesMmolL, illnessDetails ->
                 val saveAction: () -> Unit = {
-                    onAddManualLog(title, carbs, units, cat, glucose, note, timestampMillis, structuredNotes)
+                    onAddManualLog(title, carbs, units, cat, glucose, note, timestampMillis, structuredNotes, ketonesMmolL, illnessDetails)
                     showManualDialog = false
                 }
                 val iobSummary = ActiveInsulinCalculator.calculateSummary(
@@ -620,8 +690,8 @@ fun DiaryScreen(
             glucoseUnit = uiState.settings.glucoseUnit,
             initialEntry = entry,
             onDismiss = { editingEntry = null },
-            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2h, structuredNotes ->
-                onUpdateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis, post2h, structuredNotes)
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2h, structuredNotes, ketonesMmolL, illnessDetails ->
+                onUpdateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis, post2h, structuredNotes, ketonesMmolL, illnessDetails)
                 editingEntry = null
             }
         )

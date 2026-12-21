@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restaurant
@@ -61,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +84,7 @@ import com.example.data.FavoriteMeal
 import com.example.data.GlycemicCurveEstimator
 import com.example.data.MealHistoryMatcher
 import com.example.data.StructuredMealNote
+import com.example.data.VoiceInputHelper
 import com.example.ui.GlucoUiState
 import com.example.ui.components.AntiStackingConfirmationDialog
 import com.example.ui.components.BarcodeLookupDialog
@@ -130,6 +135,7 @@ fun ScannerScreen(
     onOpenParametersTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val semantic = LocalGlucoseColors.current
     val settings = uiState.settings
 
@@ -141,6 +147,16 @@ fun ScannerScreen(
     var showBarcodeDialog by remember { mutableStateOf(false) }
     var selectedStructuredNotes by remember { mutableStateOf(emptySet<StructuredMealNote>()) }
     var pendingFavoriteExtended by remember { mutableStateOf<FavoriteMeal?>(null) }
+    var voiceUnavailableHint by remember { mutableStateOf(false) }
+
+    val voiceMealLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val transcript = VoiceInputHelper.extractTranscript(result.resultCode, result.data)
+        if (transcript != null) {
+            foodDescription = VoiceInputHelper.mergeIntoEditableField(foodDescription, transcript)
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -372,12 +388,39 @@ fun ScannerScreen(
                                 )
                             },
                             placeholder = { Text("es. 80g pasta al sugo + 1 mela") },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        if (VoiceInputHelper.isSpeechRecognitionAvailable(context)) {
+                                            voiceUnavailableHint = false
+                                            voiceMealLauncher.launch(
+                                                VoiceInputHelper.buildSpeechIntent("Descrivi il pasto e le porzioni")
+                                            )
+                                        } else {
+                                            voiceUnavailableHint = true
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("food_description_voice_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Mic,
+                                        contentDescription = "Detta il pasto a voce"
+                                    )
+                                }
+                            },
                             minLines = 2,
                             maxLines = 4,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("food_description_input")
                         )
+                        if (voiceUnavailableHint) {
+                            Text(
+                                text = "Dettatura vocale non disponibile su questo dispositivo: puoi scrivere o usare la foto.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
 
                         if (uiState.favoriteMeals.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

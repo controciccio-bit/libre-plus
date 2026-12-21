@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -22,6 +25,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -39,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -48,6 +53,7 @@ import com.example.data.DoseCategory
 import com.example.data.GlucoseUnit
 import com.example.data.MealLogEntity
 import com.example.data.StructuredMealNote
+import com.example.data.VoiceInputHelper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -68,7 +74,9 @@ fun MealLogEditorDialog(
         note: String,
         timestampMillis: Long,
         postMealGlucose2hRaw: String,
-        structuredNotes: String
+        structuredNotes: String,
+        ketonesMmolL: Double?,
+        illnessDetails: String
     ) -> Unit
 ) {
     val isEditing = initialEntry != null
@@ -117,9 +125,33 @@ fun MealLogEditorDialog(
     var unitsText by remember(initialEntry) { mutableStateOf(initialUnitsText) }
     var glucoseText by remember(initialEntry) { mutableStateOf(initialGlucoseText) }
     var post2hText by remember(initialEntry) { mutableStateOf(initialPost2hText) }
+    val context = LocalContext.current
     var noteText by remember(initialEntry) { mutableStateOf(initialEntry?.note.orEmpty()) }
     var selectedStructuredNotes by remember(initialEntry) {
         mutableStateOf(StructuredMealNote.parse(initialEntry?.structuredNotes.orEmpty()))
+    }
+    var ketonesText by remember(initialEntry) {
+        mutableStateOf(initialEntry?.ketonesMmolL?.let { String.format(Locale.US, "%.1f", it) }.orEmpty())
+    }
+    var illnessDetailsText by remember(initialEntry) {
+        mutableStateOf(initialEntry?.illnessDetails.orEmpty())
+    }
+    var showKetonesAndIllness by remember(initialEntry) {
+        mutableStateOf(
+            initialEntry?.ketonesMmolL != null ||
+                !initialEntry?.illnessDetails.isNullOrBlank() ||
+                StructuredMealNote.MALATTIA in StructuredMealNote.parse(initialEntry?.structuredNotes.orEmpty())
+        )
+    }
+    var voiceUnavailableHint by remember { mutableStateOf(false) }
+
+    val voiceNoteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val transcript = VoiceInputHelper.extractTranscript(result.resultCode, result.data)
+        if (transcript != null) {
+            noteText = VoiceInputHelper.mergeIntoEditableField(noteText, transcript)
+        }
     }
 
     var selectedDateUtcMillis by remember(initialEntry) { mutableLongStateOf(initialDateUtcMidnight) }
@@ -208,20 +240,72 @@ fun MealLogEditorDialog(
                     value = noteText,
                     onValueChange = { noteText = it },
                     label = { Text("Nota (opz.)") },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                if (VoiceInputHelper.isSpeechRecognitionAvailable(context)) {
+                                    voiceUnavailableHint = false
+                                    voiceNoteLauncher.launch(VoiceInputHelper.buildSpeechIntent("Detta una nota nel diario"))
+                                } else {
+                                    voiceUnavailableHint = true
+                                }
+                            },
+                            modifier = Modifier.testTag("manual_log_note_voice_btn")
+                        ) {
+                            Icon(Icons.Filled.Mic, contentDescription = "Detta nota con la voce")
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_log_note_input")
                 )
+                if (voiceUnavailableHint) {
+                    Text(
+                        text = "Riconoscimento vocale di sistema non disponibile su questo dispositivo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 StructuredNotesChipsRow(
                     selectedNotes = selectedStructuredNotes,
                     onToggleNote = { toggled ->
-                        selectedStructuredNotes = if (toggled in selectedStructuredNotes) {
+                        val next = if (toggled in selectedStructuredNotes) {
                             selectedStructuredNotes - toggled
                         } else {
                             selectedStructuredNotes + toggled
                         }
+                        selectedStructuredNotes = next
+                        if (StructuredMealNote.MALATTIA in next) showKetonesAndIllness = true
                     }
                 )
+
+                FilterChip(
+                    selected = showKetonesAndIllness,
+                    onClick = { showKetonesAndIllness = !showKetonesAndIllness },
+                    label = { Text("Chetoni / Dettagli malattia") },
+                    modifier = Modifier.testTag("manual_log_ketones_illness_toggle")
+                )
+
+                if (showKetonesAndIllness) {
+                    OutlinedTextField(
+                        value = ketonesText,
+                        onValueChange = { ketonesText = it },
+                        label = { Text("Chetoni (mmol/L, opz.)") },
+                        placeholder = { Text("es. 0.4") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth().testTag("manual_log_ketones_input")
+                    )
+                    OutlinedTextField(
+                        value = illnessDetailsText,
+                        onValueChange = { illnessDetailsText = it },
+                        label = { Text("Dettagli malattia / sintomi (opz.)") },
+                        placeholder = { Text("es. febbre 38°C, nausea, idratazione") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("manual_log_illness_details_input")
+                    )
+                }
 
                 Text(
                     text = "Data e ora (anche passata)",
@@ -264,6 +348,13 @@ fun MealLogEditorDialog(
                 onClick = {
                     val carbs = carbsText.toIntOrNull() ?: 0
                     val units = unitsText.replace(',', '.').toDoubleOrNull() ?: 0.0
+                    val ketones = ketonesText.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.0..15.0 }
+                    val illnessClean = illnessDetailsText.trim().take(300)
+                    val finalStructured = if (illnessClean.isNotBlank() && StructuredMealNote.MALATTIA !in selectedStructuredNotes) {
+                        selectedStructuredNotes + StructuredMealNote.MALATTIA
+                    } else {
+                        selectedStructuredNotes
+                    }
                     onConfirm(
                         title,
                         carbs,
@@ -273,7 +364,9 @@ fun MealLogEditorDialog(
                         noteText,
                         mergedTimestampMillis,
                         post2hText,
-                        StructuredMealNote.serialize(selectedStructuredNotes)
+                        StructuredMealNote.serialize(finalStructured),
+                        ketones,
+                        illnessClean
                     )
                 },
                 modifier = Modifier.testTag("manual_log_save_btn")

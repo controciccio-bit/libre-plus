@@ -3,7 +3,11 @@ package com.example
 import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.ActiveInsulinCalculator
+import com.example.data.AdviceEngine
+import com.example.data.AdvicePreferencesState
+import com.example.data.AdviceSafetyValidator
 import com.example.data.AntiStackingEvaluator
+import com.example.data.DetectedPattern
 import com.example.data.AutoBackupCodec
 import com.example.data.BackupManager
 import com.example.data.BolusCalculator
@@ -11,17 +15,25 @@ import com.example.data.BolusDeliveryMode
 import com.example.data.CarbRatioSchedule
 import com.example.data.OutcomeComparisonHelper
 import com.example.data.ParameterChangeCodec
+import com.example.data.ParameterChangeEntry
 import com.example.data.ParameterChangeTracker
 import com.example.data.PdfReportTextBuilder
 import com.example.data.DetectedGlucoseUnit
 import com.example.data.DiscoveredCsvCandidate
+import com.example.data.ImportedEventType
+import com.example.data.ImportedSensorEvent
 import com.example.data.LastImportedSensorFile
 import com.example.data.LibreViewDownloadHelper
 import com.example.data.LibreViewScanOutcome
+import com.example.data.SensorEventCodec
 import com.example.data.SensorImportException
 import com.example.data.SensorImportParser
 import com.example.data.SensorImportPeriod
 import com.example.data.SensorReading
+import com.example.data.SensorStatisticsEngine
+import com.example.data.VisitQuestionGenerator
+import com.example.data.PatternAnalyzer
+import com.example.data.PatternCategory
 import java.io.BufferedReader
 import java.io.Reader
 import java.io.StringReader
@@ -52,6 +64,12 @@ import com.example.data.SecondPartAction
 import com.example.data.SecondPartOutcomeHelper
 import com.example.data.SecondPartStatus
 import com.example.data.TherapySettings
+import com.example.data.DeviceReminderConfig
+import com.example.data.DeviceReminderPlanStatus
+import com.example.data.DeviceReminderPlanner
+import com.example.data.EmergencyCardCodec
+import com.example.data.EmergencyCardData
+import com.example.data.VoiceInputHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1384,5 +1402,518 @@ class GlucoPulseLogicTest {
         assertTrue(reportText.contains("RIEPILOGO SENSORE STORICO IMPORTATO"))
         assertTrue(reportText.contains("Letture nel periodo: 3"))
         assertTrue(reportText.contains("In target 100%"))
+    }
+
+    @Test
+    fun sensorImportParser_fullItalianAndEnglishColumnsWithPreviewSelectiveImportAndDedup() {
+        val italianCsv = """
+            "Dati glucosio","Generato il","21-12-2026 12:00 UTC","Generato da","GlucoPulse"
+            Dispositivo,Numero di serie,"Timestamp del dispositivo","Tipo di documento","Storico del glucosio mg/dL","Scansione del glucosio mg/dL","Insulina rapida (unità)","Insulina a effetto prolungato (unità)","Carboidrati (grammi)","Note","Chetoni mmol/L","Glicemia da striscia reattiva mg/dL"
+            LibreLink,S1,20-12-2026 08:00,0,115,,,,,,,
+            LibreLink,S1,20-12-2026 08:05,4,,,6.5,,55,"Colazione corsa",,
+            LibreLink,S1,20-12-2026 08:05,4,,,6.5,,55,"Colazione corsa",,
+            LibreLink,S1,20-12-2026 22:00,4,,,,18,,,,
+            LibreLink,S1,21-12-2026 07:30,5,,,,,,,0.8,142
+        """.trimIndent()
+
+        val previewIt = SensorImportParser.previewStream(BufferedReader(StringReader(italianCsv))).getOrThrow()
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.GLUCOSE_SENSOR])
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.RAPID_INSULIN])
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.BASAL_INSULIN])
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.CARBS])
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.NOTE])
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.KETONES])
+        assertEquals(1, previewIt.eventCountsAll[ImportedEventType.STRIP_GLUCOSE])
+        assertEquals(3, previewIt.duplicateEventsCount) // duplicate 08:05 row emitted 3 duplicate events (rapid, carbs, note)
+
+        // Selective import: only rapid insulin + ketones
+        val selective = SensorImportParser.parseStream(
+            reader = BufferedReader(StringReader(italianCsv)),
+            period = SensorImportPeriod.ALL,
+            selectedEventTypes = setOf(ImportedEventType.RAPID_INSULIN, ImportedEventType.KETONES)
+        ).getOrThrow()
+        assertTrue(selective.readings.isEmpty())
+        assertEquals(2, selective.importedEvents.size)
+        assertEquals(6.5, selective.importedEvents.first { it.type == ImportedEventType.RAPID_INSULIN }.numericValue ?: 0.0, 0.01)
+        assertEquals(0.8, selective.importedEvents.first { it.type == ImportedEventType.KETONES }.numericValue ?: 0.0, 0.01)
+
+        // Merge dedup + compact round-trip
+        val firstMerge = SensorEventCodec.mergeEvents(emptyList(), selective.importedEvents)
+        assertEquals(2, firstMerge.newlyAddedCount)
+        val reimportMerge = SensorEventCodec.mergeEvents(firstMerge.events, selective.importedEvents)
+        assertEquals(0, reimportMerge.newlyAddedCount)
+        assertEquals(2, reimportMerge.alreadyPresentCount)
+
+        val encoded = SensorEventCodec.encodeCompact(firstMerge.events)
+        val decoded = SensorEventCodec.decodeCompact(BufferedReader(StringReader(encoded)))
+        assertEquals(2, decoded.size)
+
+        // English headers with mmol/L strip glucose conversion
+        val englishCsv = """
+            Glucose Data,Generated on,2026-12-21 12:00 UTC
+            Device,Serial Number,Device Timestamp,Record Type,Historic Glucose mmol/L,Scan Glucose mmol/L,Rapid-Acting Insulin (units),Long-Acting Insulin (units),Carbohydrates (grams),Notes,Ketone mmol/L,Strip Glucose mmol/L
+            LibreLink,E1,2026-12-21T09:00:00Z,0,6.0,,,,,,,
+            LibreLink,E1,2026-12-21T09:05:00Z,4,,,5.0,16.0,45,Sport evening,0.4,7.0
+        """.trimIndent()
+        val fullEn = SensorImportParser.parseStream(
+            reader = BufferedReader(StringReader(englishCsv)),
+            period = SensorImportPeriod.ALL
+        ).getOrThrow()
+        assertEquals(1, fullEn.readings.size)
+        assertEquals(108, fullEn.readings.first().glucoseMgDl) // 6.0 * 18.018
+        assertEquals(6, fullEn.importedEvents.size)
+        val stripEv = fullEn.importedEvents.first { it.type == ImportedEventType.STRIP_GLUCOSE }
+        assertEquals(126.0, stripEv.numericValue ?: 0.0, 0.1) // 7.0 * 18.018 -> 126
+        assertEquals("Sport evening", fullEn.importedEvents.first { it.type == ImportedEventType.NOTE }.textValue)
+    }
+
+    @Test
+    fun sensorStatisticsEngine_computesMetricsAndQualityAndInsufficientDataGate() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val dayMs = 86_400_000L
+        val baseNow = 1_766_000_000_000L // fixed UTC anchor
+        val readings = mutableListOf<SensorReading>()
+
+        // 10 active days, 20 readings/day (total 200 valid + 1 duplicate + 1 anomalous)
+        for (d in 0 until 10) {
+            val dayStart = baseNow - d * dayMs - (d % 2) * 0L
+            for (k in 0 until 20) {
+                val ts = dayStart - 12 * 3_600_000L + k * 25 * 60_000L
+                val g = when (k % 10) {
+                    0 -> 50   // <54
+                    1 -> 65   // 54-69
+                    in 2..7 -> 130 // 70-180 (60%)
+                    8 -> 200  // 181-250
+                    else -> 270 // >250
+                }
+                readings.add(SensorReading(timestampMillis = ts, glucoseMgDl = g))
+            }
+        }
+        // Inject 1 duplicate timestamp and 1 anomalous value (700 mg/dL)
+        readings.add(readings.first())
+        readings.add(SensorReading(timestampMillis = baseNow - 3_600_000L, glucoseMgDl = 700))
+
+        val stats14 = SensorStatisticsEngine.compute(
+            readings = readings,
+            importedEvents = emptyList(),
+            periodDays = 14,
+            nowMillis = baseNow,
+            timeZone = tz
+        )
+        assertTrue(stats14.isSufficient)
+        assertEquals(200, stats14.readingsCount)
+        assertEquals(10, stats14.below54Percent)
+        assertEquals(20, stats14.below70Percent)
+        assertEquals(60, stats14.tir70to180Percent)
+        assertEquals(20, stats14.above180Percent)
+        assertEquals(10, stats14.above250Percent)
+        assertEquals(137, stats14.meanMgDl)
+        assertNotNull(stats14.cvPercent)
+        assertNotNull(stats14.estimatedGmiPercent)
+        assertTrue(stats14.coveragePercent >= 15)
+        assertTrue(stats14.dataQuality.gapCount > 0)
+        assertEquals(1, stats14.dataQuality.duplicateOrTightCount)
+        assertEquals(1, stats14.dataQuality.anomalousCount)
+        assertTrue(stats14.dataQuality.warnings.any { it.contains("buchi sensore > 2h") })
+        assertTrue(stats14.dataQuality.warnings.any { it.contains("duplicati") })
+        assertTrue(stats14.dataQuality.warnings.any { it.contains("anomalo") })
+        assertEquals(6, stats14.timeOfDayBuckets.size)
+
+        // Insufficient data gate
+        val sparse = readings.take(8)
+        val insufficient = SensorStatisticsEngine.compute(
+            readings = sparse,
+            periodDays = 14,
+            nowMillis = baseNow,
+            timeZone = tz
+        )
+        assertFalse(insufficient.isSufficient)
+        assertNotNull(insufficient.insufficiencyReason)
+        assertEquals(null, insufficient.meanMgDl)
+        assertEquals(null, insufficient.estimatedGmiPercent)
+        assertTrue(insufficient.dataQuality.insufficientCoverage)
+    }
+
+    @Test
+    fun patternAnalyzer_detectsRecurringObservationsWithoutAutoChanges() {
+        val tz = TimeZone.getTimeZone("UTC")
+        val dayMs = 86_400_000L
+        // Midnight UTC on 2026-12-10 approx: align strictly via Calendar
+        val cal = java.util.Calendar.getInstance(tz).apply {
+            set(2026, java.util.Calendar.DECEMBER, 15, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val day0Midnight = cal.timeInMillis
+        val nowMillis = day0Midnight + 20 * 3_600_000L
+
+        // Empty / clean check: no false positives
+        assertTrue(
+            PatternAnalyzer.analyze(
+                sensorReadings = emptyList(),
+                importedEvents = emptyList(),
+                mealLogs = emptyList(),
+                settings = TherapySettings(),
+                periodDays = 14,
+                nowMillis = nowMillis,
+                timeZone = tz
+            ).isEmpty()
+        )
+
+        val readings = listOf(
+            // Two nocturnal drops in 00:00-03:00 on different days
+            SensorReading(day0Midnight - 2 * dayMs + 1 * 3_600_000L, 62),
+            SensorReading(day0Midnight - 1 * dayMs + 2 * 3_600_000L, 58),
+            // Hypo <70 after corrections with high IOB (at 13:00 & next day 13:00 -> hypo at 14:30)
+            SensorReading(day0Midnight - 3 * dayMs + 14 * 3_600_000L + 30 * 60_000L, 64),
+            SensorReading(day0Midnight - 4 * dayMs + 14 * 3_600_000L + 30 * 60_000L, 61),
+            // Alcohol note follow-up lows/readings within 4h
+            SensorReading(day0Midnight - 5 * dayMs + 23 * 3_600_000L, 68),
+            SensorReading(day0Midnight - 6 * dayMs + 23 * 3_600_000L, 74)
+        )
+
+        val mealLogs = listOf(
+            // Repeated post-meal highs on Pizza
+            MealLogEntity(
+                id = 1,
+                title = "Pizza margherita",
+                estimatedCarbsGrams = 90,
+                insulinUnits = 9.0,
+                category = DoseCategory.MEAL_BOLUS,
+                postMealGlucose2hMgDl = 225,
+                timestampMillis = day0Midnight - 2 * dayMs + 19 * 3_600_000L
+            ),
+            MealLogEntity(
+                id = 2,
+                title = "Pizza diavola",
+                estimatedCarbsGrams = 95,
+                insulinUnits = 9.5,
+                category = DoseCategory.MEAL_BOLUS,
+                postMealGlucose2hMgDl = 240,
+                timestampMillis = day0Midnight - 7 * dayMs + 19 * 3_600_000L
+            ),
+            // Meal bolus + high IOB correction followed by hypo (day -3 and day -4)
+            MealLogEntity(
+                id = 3,
+                title = "Pasta pranzo",
+                estimatedCarbsGrams = 70,
+                insulinUnits = 7.0,
+                category = DoseCategory.MEAL_BOLUS,
+                timestampMillis = day0Midnight - 3 * dayMs + 12 * 3_600_000L
+            ),
+            MealLogEntity(
+                id = 4,
+                title = "Correzione pomeriggio",
+                estimatedCarbsGrams = 0,
+                insulinUnits = 2.0,
+                category = DoseCategory.CORRECTION,
+                timestampMillis = day0Midnight - 3 * dayMs + 13 * 3_600_000L
+            ),
+            MealLogEntity(
+                id = 5,
+                title = "Riso pranzo",
+                estimatedCarbsGrams = 65,
+                insulinUnits = 6.5,
+                category = DoseCategory.MEAL_BOLUS,
+                timestampMillis = day0Midnight - 4 * dayMs + 12 * 3_600_000L
+            ),
+            MealLogEntity(
+                id = 6,
+                title = "Correzione pranzo",
+                estimatedCarbsGrams = 0,
+                insulinUnits = 2.0,
+                category = DoseCategory.CORRECTION,
+                timestampMillis = day0Midnight - 4 * dayMs + 13 * 3_600_000L
+            ),
+            // Sport tagged meals
+            MealLogEntity(
+                id = 7,
+                title = "Merenda pre corsa",
+                estimatedCarbsGrams = 25,
+                insulinUnits = 1.5,
+                category = DoseCategory.MEAL_BOLUS,
+                postMealGlucose2hMgDl = 88,
+                structuredNotes = StructuredMealNote.SPORT.name,
+                timestampMillis = day0Midnight - 5 * dayMs + 17 * 3_600_000L
+            ),
+            MealLogEntity(
+                id = 8,
+                title = "Spuntino palestra",
+                estimatedCarbsGrams = 20,
+                insulinUnits = 1.0,
+                category = DoseCategory.MEAL_BOLUS,
+                postMealGlucose2hMgDl = 92,
+                note = "Corsa 45 min",
+                timestampMillis = day0Midnight - 6 * dayMs + 17 * 3_600_000L
+            )
+        )
+
+        val importedNotes = listOf(
+            ImportedSensorEvent(
+                timestampMillis = day0Midnight - 5 * dayMs + 21 * 3_600_000L,
+                type = ImportedEventType.NOTE,
+                textValue = "Birra con amici"
+            ),
+            ImportedSensorEvent(
+                timestampMillis = day0Midnight - 6 * dayMs + 21 * 3_600_000L,
+                type = ImportedEventType.NOTE,
+                textValue = "Vino a cena"
+            )
+        )
+
+        val patterns = PatternAnalyzer.analyze(
+            sensorReadings = readings,
+            importedEvents = importedNotes,
+            mealLogs = mealLogs,
+            settings = TherapySettings(antiStackingIobThresholdUnits = 1.5),
+            periodDays = 14,
+            nowMillis = nowMillis,
+            timeZone = tz
+        )
+
+        assertTrue(patterns.any { it.category == PatternCategory.NOCTURNAL_DROP && it.timeWindowLabel == "00:00–03:00" && it.eventCount == 2 })
+        assertTrue(patterns.any { it.category == PatternCategory.REPEATED_POST_MEAL_HIGH && it.title.contains("Pizza") && it.eventCount == 2 })
+        assertTrue(patterns.any { it.category == PatternCategory.HYPO_AFTER_HIGH_IOB_CORRECTION && it.eventCount == 2 })
+        assertTrue(patterns.any { it.category == PatternCategory.SPORT_ALCOHOL_EFFECT && it.title.contains("Sport") && it.eventCount == 2 })
+        assertTrue(patterns.any { it.category == PatternCategory.SPORT_ALCOHOL_EFFECT && it.title.contains("Alcol") && it.eventCount == 2 })
+        assertTrue(patterns.all { it.supportingItems.isNotEmpty() && it.periodDays == 14 })
+    }
+
+    @Test
+    fun pdfReportTextBuilder_includesSensorStatsAndDataQualitySection() {
+        val baseNow = 1_766_000_000_000L
+        val readings = (0 until 240).map { i ->
+            SensorReading(
+                timestampMillis = baseNow - i * 35 * 60_000L,
+                glucoseMgDl = 120 + (i % 5) * 15
+            )
+        }
+        val lines = PdfReportTextBuilder.buildLines(
+            periodDays = 14,
+            settings = TherapySettings(),
+            logs = emptyList(),
+            parameterHistory = emptyList(),
+            nowMillis = baseNow,
+            sensorReadings = readings
+        )
+        assertTrue(lines.any { it == "STATISTICHE SENSORE (14 E 90 GIORNI)" })
+        assertTrue(lines.any { it.contains("GMI stimata (stima statistica)") })
+        assertTrue(lines.any { it.startsWith("QUALITÀ DATI SENSORE") })
+    }
+
+    @Test
+    fun adviceSafetyValidator_blocksDirectivesAndValidatesAllBuiltInContent() {
+        assertFalse(AdviceSafetyValidator.isSafe("Aumenta la dose prima di cena."))
+        assertFalse(AdviceSafetyValidator.isSafe("Riduci il rapporto I:C a colazione."))
+        assertFalse(AdviceSafetyValidator.isSafe("Cambia la basale durante la notte."))
+        assertFalse(AdviceSafetyValidator.isSafe("Inietta 4 U subito."))
+
+        assertTrue(AdviceSafetyValidator.isSafe(AdviceEngine.MEDICAL_DISCLAIMER_IT))
+        assertTrue(AdviceSafetyValidator.isSafe(AdviceEngine.WHEN_TO_CONTACT_DOCTOR_GENERAL))
+        assertEquals(7, AdviceEngine.educationalCards.size)
+        AdviceEngine.educationalCards.forEach { card ->
+            assertTrue(AdviceSafetyValidator.isSafe(card.title))
+            assertTrue(AdviceSafetyValidator.isSafe(card.summary))
+            assertTrue(AdviceSafetyValidator.isSafe(card.whenToContactDoctor))
+            assertTrue(card.keyPoints.all { AdviceSafetyValidator.isSafe(it) })
+        }
+    }
+
+    @Test
+    fun adviceEngine_contextualDedupMuteSearchAndVisitQuestionsInPdf() {
+        val samplePatterns = listOf(
+            DetectedPattern(
+                id = "p1",
+                category = PatternCategory.NOCTURNAL_DROP,
+                periodDays = 14,
+                eventCount = 3,
+                title = "Discese notturne nella fascia 00:00–03:00",
+                observationText = "Osservazione dai tuoi dati: 3 discese notturne. Valuta con il diabetologo.",
+                supportingItems = listOf("10/12 01:30: 64 mg/dL"),
+                timeWindowLabel = "00:00–03:00"
+            ),
+            DetectedPattern(
+                id = "p2",
+                category = PatternCategory.REPEATED_POST_MEAL_HIGH,
+                periodDays = 14,
+                eventCount = 2,
+                title = "Post-pasto alto ripetuto: Pizza",
+                observationText = "Osservazione dai tuoi dati: post-pasto alto dopo pizza.",
+                supportingItems = listOf("11/12 21:30: 215 mg/dL")
+            )
+        )
+
+        // Category mute & non-repeating tip selection
+        val prefsInitial = AdvicePreferencesState(
+            favoriteCardIds = setOf("extended_bolus_fat_meals", "illness_ketones"),
+            contextualAlertsEnabled = true,
+            mutedCategories = setOf(PatternCategory.REPEATED_POST_MEAL_HIGH),
+            notifiedSignatures = emptySet()
+        )
+        val built = AdviceEngine.buildContextualAdvice(samplePatterns, prefsInitial)
+        assertEquals(1, built.size)
+        assertEquals(PatternCategory.NOCTURNAL_DROP, built.first().pattern.category)
+
+        val firstTip = AdviceEngine.selectNextUnnotifiedTip(samplePatterns, prefsInitial)
+        assertNotNull(firstTip)
+        val prefsAfterNotified = prefsInitial.copy(notifiedSignatures = setOf(firstTip!!.signature))
+        assertEquals(null, AdviceEngine.selectNextUnnotifiedTip(samplePatterns, prefsAfterNotified))
+        assertEquals(null, AdviceEngine.selectNextUnnotifiedTip(samplePatterns, prefsInitial.copy(contextualAlertsEnabled = false)))
+
+        // Cards search & favorites
+        val searchChetoni = AdviceEngine.searchCards("chetoni", prefsInitial.favoriteCardIds, onlyFavorites = false)
+        assertTrue(searchChetoni.any { it.id == "illness_ketones" })
+        val onlyFavs = AdviceEngine.searchCards("", prefsInitial.favoriteCardIds, onlyFavorites = true)
+        assertEquals(2, onlyFavs.size)
+
+        // Visit questions + PDF report integration
+        val history = listOf(
+            ParameterChangeEntry(timestampMillis = 1_766_000_000_000L, parameterName = "I:C pranzo", oldValue = "1:10", newValue = "1:9")
+        )
+        val questions = VisitQuestionGenerator.generate(
+            patterns = samplePatterns,
+            stats14 = null,
+            stats90 = null,
+            parameterHistory = history
+        )
+        assertTrue(questions.size >= 3)
+        assertTrue(questions.all { AdviceSafetyValidator.isSafe(it) })
+
+        val pdfLines = PdfReportTextBuilder.buildLines(
+            periodDays = 14,
+            settings = TherapySettings(),
+            logs = emptyList(),
+            parameterHistory = history,
+            visitQuestions = questions
+        )
+        assertTrue(pdfLines.any { it == "DOMANDE SUGGERITE PER LA VISITA" })
+        assertTrue(pdfLines.any { it.contains("discese notturne", ignoreCase = true) })
+    }
+
+    @Test
+    fun deviceReminderPlanner_schedulesAndHandlesOverdueAndRebootReplacement() {
+        val t0 = 1_766_000_000_000L
+        val hourMs = 3_600_000L
+        val dayMs = 86_400_000L
+
+        val initialConfig = DeviceReminderConfig(
+            sensorReminderEnabled = true,
+            sensorInsertedAtMillis = t0,
+            sensorDurationDays = 14,
+            sensorAdvanceHours = 12,
+            siteReminderEnabled = true,
+            siteChangedAtMillis = t0,
+            siteIntervalHours = 72,
+            siteIsInfusionSet = true
+        )
+        val encoded = DeviceReminderPlanner.encodeJson(initialConfig)
+        val decoded = DeviceReminderPlanner.decodeJson(encoded)
+        assertEquals(initialConfig, decoded)
+
+        // Check future scheduling (10h after insertion -> both scheduled)
+        val futurePlan = DeviceReminderPlanner.plan(decoded, nowMillis = t0 + 10 * hourMs)
+        val sensorSched = futurePlan.sensorStatus as DeviceReminderPlanStatus.Scheduled
+        assertEquals(t0 + 14 * dayMs - 12 * hourMs, sensorSched.triggerAtMillis)
+        val siteSched = futurePlan.siteStatus as DeviceReminderPlanStatus.Scheduled
+        assertEquals(t0 + 72 * hourMs, siteSched.triggerAtMillis)
+
+        // Simulate overdue after reboot or time jump (80h -> site overdue, sensor still scheduled; 14d -> both overdue)
+        val midPlan = DeviceReminderPlanner.plan(decoded, nowMillis = t0 + 80 * hourMs)
+        assertTrue(midPlan.siteStatus is DeviceReminderPlanStatus.Overdue)
+        assertTrue(midPlan.sensorStatus is DeviceReminderPlanStatus.Scheduled)
+
+        val bothOverduePlan = DeviceReminderPlanner.plan(decoded, nowMillis = t0 + 14 * dayMs + hourMs)
+        assertTrue(bothOverduePlan.sensorStatus is DeviceReminderPlanStatus.Overdue)
+        assertTrue(bothOverduePlan.siteStatus is DeviceReminderPlanStatus.Overdue)
+
+        // Mark replaced resets timestamp and restores Scheduled status
+        val afterReplace = DeviceReminderPlanner.markSiteReplaced(
+            DeviceReminderPlanner.markSensorReplaced(decoded, nowMillis = t0 + 14 * dayMs + hourMs),
+            nowMillis = t0 + 14 * dayMs + hourMs
+        )
+        val freshPlan = DeviceReminderPlanner.plan(afterReplace, nowMillis = t0 + 14 * dayMs + hourMs + 60_000L)
+        assertTrue(freshPlan.sensorStatus is DeviceReminderPlanStatus.Scheduled)
+        assertTrue(freshPlan.siteStatus is DeviceReminderPlanStatus.Scheduled)
+    }
+
+    @Test
+    fun ketonesAndIllness_roundTripInBackupCsvAndPdfReport() {
+        val now = 1_766_100_000_000L
+        val log = MealLogEntity(
+            id = 1L,
+            timestampMillis = now - 3_600_000L,
+            title = "Controllo febbre",
+            recognizedItemsSummary = "Brodo",
+            estimatedCarbsGrams = 15,
+            insulinUnits = 1.5,
+            glucoseMgDl = 245,
+            note = "Sintomi influenzali",
+            category = DoseCategory.CORRECTION,
+            structuredNotes = StructuredMealNote.MALATTIA.name,
+            ketonesMmolL = 1.4,
+            illnessDetails = "Febbre 38.4C e nausea lieve"
+        )
+
+        val backupJson = BackupManager.exportBackupJson(
+            settings = TherapySettings(),
+            logs = listOf(log),
+            exportedAtMillis = now
+        )
+        val restored = BackupManager.parseAndValidateBackup(backupJson).getOrThrow()
+        assertEquals(1, restored.mealLogs.size)
+        assertEquals(1.4, restored.mealLogs.first().ketonesMmolL!!, 0.001)
+        assertEquals("Febbre 38.4C e nausea lieve", restored.mealLogs.first().illnessDetails)
+
+        val csv = DiaryCsvExporter.buildCsv(listOf(log))
+        assertTrue(csv.contains("chetoni_mmoll"))
+        assertTrue(csv.contains("dettagli_malattia"))
+        assertTrue(csv.contains("1.4"))
+        assertTrue(csv.contains("Febbre 38.4C e nausea lieve"))
+
+        val pdfLines = PdfReportTextBuilder.buildLines(
+            periodDays = 14,
+            settings = TherapySettings(),
+            logs = listOf(log),
+            parameterHistory = emptyList(),
+            nowMillis = now
+        )
+        assertTrue(pdfLines.any { it.contains("Chetoni: 1,4 mmol/L") })
+        assertTrue(pdfLines.any { it.contains("Malattia: Febbre 38.4C e nausea lieve") })
+    }
+
+    @Test
+    fun voiceInputHelper_appendsNormalizedTranscriptIntoEditableFieldWithoutAutoCalc() {
+        assertEquals(null, VoiceInputHelper.normalizeTranscript("   "))
+        assertEquals("pasta al pomodoro 80g", VoiceInputHelper.normalizeTranscript("  pasta   al   pomodoro 80g  "))
+        assertEquals("pasta 80g", VoiceInputHelper.mergeIntoEditableField("", "  pasta   80g "))
+        assertEquals("pasta 80g e mela media", VoiceInputHelper.mergeIntoEditableField("pasta 80g ", " e   mela   media "))
+        assertEquals("pasta 80g", VoiceInputHelper.mergeIntoEditableField("pasta 80g", "   "))
+    }
+
+    @Test
+    fun emergencyCardCodec_roundTripAndWidgetExclusion() {
+        val card = EmergencyCardData(
+            fullName = "Marco Rossi",
+            therapySummary = "Insulina rapida ai pasti + basale sera",
+            allergies = "Penicillina",
+            emergencyContactName = "Anna Rossi",
+            emergencyContactPhone = "+39 333 1234567",
+            extraNotes = "Diabete tipo 1, succo di frutta nello zaino"
+        )
+        assertTrue(card.isConfigured)
+        val decoded = EmergencyCardCodec.decodeJson(EmergencyCardCodec.encodeJson(card))
+        assertEquals(card, decoded)
+        assertFalse(EmergencyCardData().isConfigured)
+
+        // Ensure widget summary never exposes personal emergency card data
+        val widget = WidgetSummaryFormatter.build(
+            logs = emptyList(),
+            nowMillis = 1_766_100_000_000L,
+            durationHours = 5
+        )
+        val combinedWidget = "${widget.iobText} ${widget.nextSecondPartText} ${widget.updatedAtText}"
+        assertFalse(combinedWidget.contains("Marco Rossi"))
+        assertFalse(combinedWidget.contains("Penicillina"))
+        assertFalse(combinedWidget.contains("Anna Rossi"))
+        assertFalse(combinedWidget.contains("333 1234567"))
     }
 }

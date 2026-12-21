@@ -69,6 +69,8 @@ service cloud.firestore {
              (!('hypoRecheckReminderScheduled' in data) || data.hypoRecheckReminderScheduled is bool) &&
              (!('structuredNotes' in data) || (data.structuredNotes is string && data.structuredNotes.size() <= 100)) &&
              (!('predictedGlucose2hMgDl' in data) || (data.predictedGlucose2hMgDl is int && data.predictedGlucose2hMgDl >= 20 && data.predictedGlucose2hMgDl <= 600)) &&
+             (!('ketonesMmolL' in data) || (data.ketonesMmolL is number && data.ketonesMmolL >= 0 && data.ketonesMmolL <= 15)) &&
+             (!('illnessDetails' in data) || (data.illnessDetails is string && data.illnessDetails.size() <= 300)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -217,6 +219,8 @@ service cloud.firestore {
                          'hypoRecheckReminderScheduled',
                          'structuredNotes',
                          'predictedGlucose2hMgDl',
+                         'ketonesMmolL',
+                         'illnessDetails',
                          'createdAt',
                          'updatedAt'
                        ]) &&
@@ -259,6 +263,8 @@ service cloud.firestore {
                          'hypoRecheckReminderScheduled',
                          'structuredNotes',
                          'predictedGlucose2hMgDl',
+                         'ketonesMmolL',
+                         'illnessDetails',
                          'updatedAt'
                        ]);
 

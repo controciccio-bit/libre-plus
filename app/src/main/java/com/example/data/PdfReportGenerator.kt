@@ -18,7 +18,9 @@ object PdfReportTextBuilder {
         parameterHistory: List<ParameterChangeEntry>,
         nowMillis: Long = System.currentTimeMillis(),
         dateFmt: SimpleDateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()),
-        sensorReadings: List<SensorReading> = emptyList()
+        sensorReadings: List<SensorReading> = emptyList(),
+        importedEvents: List<ImportedSensorEvent> = emptyList(),
+        visitQuestions: List<String> = emptyList()
     ): List<String> {
         val cutoff = nowMillis - periodDays.toLong() * 86_400_000L
         val filtered = logs
@@ -76,6 +78,42 @@ object PdfReportTextBuilder {
             lines.add("• Distribuzione (70–180 mg/dL): In target ${sensorSummary.timeInRangePercent}% • Sotto 70: ${sensorSummary.belowRangePercent}% • Sopra 180: ${sensorSummary.aboveRangePercent}%")
             lines.add("")
         }
+
+        if (sensorReadings.isNotEmpty()) {
+            val stats14 = SensorStatisticsEngine.compute(sensorReadings, importedEvents, 14, nowMillis)
+            val stats90 = SensorStatisticsEngine.compute(sensorReadings, importedEvents, 90, nowMillis)
+            lines.add("STATISTICHE SENSORE (14 E 90 GIORNI)")
+            listOf(stats14, stats90).forEach { st ->
+                if (st.isSufficient) {
+                    val gmiStr = st.estimatedGmiPercent?.let { String.format(Locale.ITALY, "%.1f%%", it) } ?: "N/D"
+                    val cvStr = st.cvPercent?.let { String.format(Locale.ITALY, "%.1f%%", it) } ?: "N/D"
+                    val sdStr = st.sdMgDl?.let { String.format(Locale.ITALY, "%.1f", it) } ?: "N/D"
+                    lines.add("• Finestra ${st.periodDays}g (copertura ${st.coveragePercent}%, ${st.readingsCount} letture, ${st.activeDays} gg attivi):")
+                    lines.add("  TIR 70-180: ${st.tir70to180Percent}% | <70: ${st.below70Percent}% (<54: ${st.below54Percent}%) | >180: ${st.above180Percent}% (>250: ${st.above250Percent}%)")
+                    lines.add("  Media: ${st.meanMgDl?.let { BolusCalculator.formatGlucose(it, unit) } ?: "N/D"} • DS: $sdStr • Variabilità CV: $cvStr • GMI stimata (stima statistica): $gmiStr")
+                } else {
+                    lines.add("• Finestra ${st.periodDays}g: ${st.insufficiencyReason ?: "Dati insufficienti"}")
+                }
+            }
+            lines.add("")
+
+            val qualityToReport = if (periodDays <= 14) stats14.dataQuality else stats90.dataQuality
+            lines.add("QUALITÀ DATI SENSORE (${qualityToReport.periodDays}G)")
+            lines.add("• Copertura: ${qualityToReport.coveragePercent}% (${qualityToReport.activeDays} giorni attivi, buchi >2h: ${qualityToReport.gapCount}, duplicati: ${qualityToReport.duplicateOrTightCount}, anomalie: ${qualityToReport.anomalousCount})")
+            if (qualityToReport.warnings.isEmpty()) {
+                lines.add("• Nessuna criticità rilevata sulla continuità e qualità dei dati.")
+            } else {
+                qualityToReport.warnings.forEach { w -> lines.add("• Avviso qualità: $w") }
+            }
+            lines.add("")
+        }
+
+        if (visitQuestions.isNotEmpty()) {
+            lines.add("DOMANDE SUGGERITE PER LA VISITA")
+            visitQuestions.forEach { q -> lines.add("• $q") }
+            lines.add("")
+        }
+
         lines.add("DETTAGLIO DIARIO CRONOLOGICO")
         if (filtered.isEmpty()) {
             lines.add("Nessuna voce registrata nel periodo selezionato.")
@@ -102,6 +140,12 @@ object PdfReportTextBuilder {
                 if (tags.isNotEmpty()) {
                     details.add("Note: ${tags.joinToString(", ") { it.labelIt }}")
                 }
+                log.ketonesMmolL?.let { k ->
+                    details.add("Chetoni: ${String.format(Locale.ITALY, "%.1f", k)} mmol/L")
+                }
+                if (log.illnessDetails.isNotBlank()) {
+                    details.add("Malattia: ${log.illnessDetails}")
+                }
                 if (log.note.isNotBlank()) {
                     details.add("Nota: ${log.note}")
                 }
@@ -121,14 +165,18 @@ object PdfReportGenerator {
         settings: TherapySettings,
         logs: List<MealLogEntity>,
         parameterHistory: List<ParameterChangeEntry>,
-        sensorReadings: List<SensorReading> = emptyList()
+        sensorReadings: List<SensorReading> = emptyList(),
+        importedEvents: List<ImportedSensorEvent> = emptyList(),
+        visitQuestions: List<String> = emptyList()
     ): Result<File> = runCatching {
         val lines = PdfReportTextBuilder.buildLines(
             periodDays = periodDays,
             settings = settings,
             logs = logs,
             parameterHistory = parameterHistory,
-            sensorReadings = sensorReadings
+            sensorReadings = sensorReadings,
+            importedEvents = importedEvents,
+            visitQuestions = visitQuestions
         )
         val doc = PdfDocument()
         val pageWidth = 595 // A4 pt
@@ -179,6 +227,10 @@ object PdfReportGenerator {
                     "PARAMETRI ATTUALI",
                     "STORICO MODIFICHE PARAMETRI",
                     "RIEPILOGO SENSORE STORICO IMPORTATO (SOLO CONSULTAZIONE)",
+                    "STATISTICHE SENSORE (14 E 90 GIORNI)",
+                    "QUALITÀ DATI SENSORE (14G)",
+                    "QUALITÀ DATI SENSORE (90G)",
+                    "DOMANDE SUGGERITE PER LA VISITA",
                     "DETTAGLIO DIARIO CRONOLOGICO"
                 ) -> sectionPaint
                 else -> bodyPaint

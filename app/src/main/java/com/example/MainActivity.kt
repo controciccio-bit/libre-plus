@@ -21,10 +21,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Medication
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,6 +87,7 @@ import com.example.ui.components.ConfirmBackupRestoreDialog
 import com.example.ui.components.MealLogEditorDialog
 import com.example.ui.components.QuickHypoDialog
 import com.example.ui.screens.ActiveInsulinScreen
+import com.example.ui.screens.AdviceScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DiaryScreen
 import com.example.ui.screens.ParametersScreen
@@ -104,6 +107,7 @@ object NavRoutes {
     const val ROUTE_SCANNER = "scanner"
     const val ROUTE_DIARY = "diary"
     const val ROUTE_IOB = "iob"
+    const val ROUTE_ADVICE = "advice"
     const val ROUTE_PARAMETERS = "parameters"
 }
 
@@ -138,6 +142,13 @@ private val appDestinations = listOf(
         testTag = "nav_iob"
     ),
     NavDestination(
+        route = NavRoutes.ROUTE_ADVICE,
+        labelRes = R.string.nav_advice,
+        selectedIcon = Icons.Filled.Lightbulb,
+        unselectedIcon = Icons.Outlined.Lightbulb,
+        testTag = "nav_advice"
+    ),
+    NavDestination(
         route = NavRoutes.ROUTE_PARAMETERS,
         labelRes = R.string.nav_settings,
         selectedIcon = Icons.Filled.Tune,
@@ -149,6 +160,8 @@ private val appDestinations = listOf(
 class MainActivity : ComponentActivity() {
 
     private val openDiaryTrigger = mutableStateOf(false)
+    private val openAdviceTrigger = mutableStateOf(false)
+    private val openSettingsTrigger = mutableStateOf(false)
     private val openHypoDialogTrigger = mutableStateOf(false)
     private val deepLinkGlucose2hCloudId = mutableStateOf<String?>(null)
     private val deepLinkHypoRecheckCloudId = mutableStateOf<String?>(null)
@@ -163,10 +176,14 @@ class MainActivity : ComponentActivity() {
             GlucoPulseTheme {
                 AppContent(
                     openDiaryRequested = openDiaryTrigger.value,
+                    openAdviceRequested = openAdviceTrigger.value,
+                    openSettingsRequested = openSettingsTrigger.value,
                     openHypoDialogRequested = openHypoDialogTrigger.value,
                     deepLinkGlucose2hCloudId = deepLinkGlucose2hCloudId.value,
                     deepLinkHypoRecheckCloudId = deepLinkHypoRecheckCloudId.value,
                     onConsumeOpenDiary = { openDiaryTrigger.value = false },
+                    onConsumeOpenAdvice = { openAdviceTrigger.value = false },
+                    onConsumeOpenSettings = { openSettingsTrigger.value = false },
                     onConsumeOpenHypoDialog = { openHypoDialogTrigger.value = false },
                     onConsumeDeepLinkGlucose2h = { deepLinkGlucose2hCloudId.value = null },
                     onConsumeDeepLinkHypoRecheck = { deepLinkHypoRecheckCloudId.value = null },
@@ -186,9 +203,19 @@ class MainActivity : ComponentActivity() {
     private fun consumeNotificationExtras(intent: Intent?) {
         if (intent == null) return
         val openDiary = intent.getBooleanExtra(ReminderScheduler.EXTRA_OPEN_DIARY, false)
+        val openAdvice = intent.getBooleanExtra(ReminderScheduler.EXTRA_OPEN_ADVICE, false)
+        val openSettings = intent.getBooleanExtra(ReminderScheduler.EXTRA_OPEN_SETTINGS, false)
         val openHypo = intent.getBooleanExtra(com.example.widget.WidgetSummaryFormatter.EXTRA_OPEN_HYPO_DIALOG, false)
         val cloudId = intent.getStringExtra(ReminderScheduler.EXTRA_OPEN_GLUCOSE_2H_CLOUD_ID)
         val hypoCloudId = intent.getStringExtra(ReminderScheduler.EXTRA_OPEN_HYPO_RECHECK_CLOUD_ID)
+        if (openAdvice) {
+            openAdviceTrigger.value = true
+            intent.removeExtra(ReminderScheduler.EXTRA_OPEN_ADVICE)
+        }
+        if (openSettings) {
+            openSettingsTrigger.value = true
+            intent.removeExtra(ReminderScheduler.EXTRA_OPEN_SETTINGS)
+        }
         if (openHypo) {
             openHypoDialogTrigger.value = true
             intent.removeExtra(com.example.widget.WidgetSummaryFormatter.EXTRA_OPEN_HYPO_DIALOG)
@@ -220,10 +247,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppContent(
     openDiaryRequested: Boolean,
+    openAdviceRequested: Boolean,
+    openSettingsRequested: Boolean,
     openHypoDialogRequested: Boolean,
     deepLinkGlucose2hCloudId: String?,
     deepLinkHypoRecheckCloudId: String?,
     onConsumeOpenDiary: () -> Unit,
+    onConsumeOpenAdvice: () -> Unit,
+    onConsumeOpenSettings: () -> Unit,
     onConsumeOpenHypoDialog: () -> Unit,
     onConsumeDeepLinkGlucose2h: () -> Unit,
     onConsumeDeepLinkHypoRecheck: () -> Unit,
@@ -263,10 +294,14 @@ private fun AppContent(
                 viewModel = viewModel,
                 userEmail = user.email,
                 openDiaryRequested = openDiaryRequested,
+                openAdviceRequested = openAdviceRequested,
+                openSettingsRequested = openSettingsRequested,
                 openHypoDialogRequested = openHypoDialogRequested,
                 deepLinkGlucose2hCloudId = deepLinkGlucose2hCloudId,
                 deepLinkHypoRecheckCloudId = deepLinkHypoRecheckCloudId,
                 onConsumeOpenDiary = onConsumeOpenDiary,
+                onConsumeOpenAdvice = onConsumeOpenAdvice,
+                onConsumeOpenSettings = onConsumeOpenSettings,
                 onConsumeOpenHypoDialog = onConsumeOpenHypoDialog,
                 onConsumeDeepLinkGlucose2h = onConsumeDeepLinkGlucose2h,
                 onConsumeDeepLinkHypoRecheck = onConsumeDeepLinkHypoRecheck,
@@ -282,10 +317,14 @@ private fun GlucoPulseAppRoot(
     viewModel: MainViewModel,
     userEmail: String?,
     openDiaryRequested: Boolean,
+    openAdviceRequested: Boolean,
+    openSettingsRequested: Boolean,
     openHypoDialogRequested: Boolean,
     deepLinkGlucose2hCloudId: String?,
     deepLinkHypoRecheckCloudId: String?,
     onConsumeOpenDiary: () -> Unit,
+    onConsumeOpenAdvice: () -> Unit,
+    onConsumeOpenSettings: () -> Unit,
     onConsumeOpenHypoDialog: () -> Unit,
     onConsumeDeepLinkGlucose2h: () -> Unit,
     onConsumeDeepLinkHypoRecheck: () -> Unit,
@@ -305,6 +344,7 @@ private fun GlucoPulseAppRoot(
     var showHypoDialog by remember { mutableStateOf(false) }
     var editingLogFromIob by remember { mutableStateOf<MealLogEntity?>(null) }
     var pendingBackupImport by remember { mutableStateOf<GlucoPulseBackupPayload?>(null) }
+    var openDiaryStatsRequested by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -561,6 +601,20 @@ private fun GlucoPulseAppRoot(
         }
     }
 
+    LaunchedEffect(openAdviceRequested) {
+        if (openAdviceRequested) {
+            navigateSingleTop(NavRoutes.ROUTE_ADVICE)
+            onConsumeOpenAdvice()
+        }
+    }
+
+    LaunchedEffect(openSettingsRequested) {
+        if (openSettingsRequested) {
+            navigateSingleTop(NavRoutes.ROUTE_PARAMETERS)
+            onConsumeOpenSettings()
+        }
+    }
+
     LaunchedEffect(openHypoDialogRequested) {
         if (openHypoDialogRequested) {
             showHypoDialog = true
@@ -685,7 +739,7 @@ private fun GlucoPulseAppRoot(
                             onConsumeDeepLinkGlucose2h = onConsumeDeepLinkGlucose2h,
                             deepLinkHypoRecheckCloudId = deepLinkHypoRecheckCloudId,
                             onConsumeDeepLinkHypoRecheck = onConsumeDeepLinkHypoRecheck,
-                            onAddManualLog = { title, carbs, units, cat, glucose, note, timestampMillis, structuredNotes ->
+                            onAddManualLog = { title, carbs, units, cat, glucose, note, timestampMillis, structuredNotes, ketonesMmolL, illnessDetails ->
                                 viewModel.saveMealLog(
                                     title = title,
                                     recognizedItemsSummary = "",
@@ -696,7 +750,9 @@ private fun GlucoPulseAppRoot(
                                     note = note,
                                     timestampMillis = timestampMillis,
                                     clearAnalysisAfterSave = false,
-                                    structuredNotes = structuredNotes
+                                    structuredNotes = structuredNotes,
+                                    ketonesMmolL = ketonesMmolL,
+                                    illnessDetails = illnessDetails
                                 )
                             },
                             onUpdateMealLog = viewModel::updateMealLog,
@@ -705,7 +761,9 @@ private fun GlucoPulseAppRoot(
                             onRecordHypoRecheck = viewModel::recordHypoRecheckGlucose,
                             onDeleteLog = viewModel::deleteLog,
                             onClearAll = viewModel::clearAllLogs,
-                            onExportCsv = onShareCsv
+                            onExportCsv = onShareCsv,
+                            openStatsRequested = openDiaryStatsRequested,
+                            onConsumeOpenStats = { openDiaryStatsRequested = false }
                         )
                     }
 
@@ -714,6 +772,19 @@ private fun GlucoPulseAppRoot(
                             uiState = uiState,
                             onChangeDurationHours = viewModel::setInsulinDurationHours,
                             onEditLog = { entry -> editingLogFromIob = entry }
+                        )
+                    }
+
+                    composable(NavRoutes.ROUTE_ADVICE) {
+                        AdviceScreen(
+                            uiState = uiState,
+                            onJumpToStats = {
+                                openDiaryStatsRequested = true
+                                navigateSingleTop(NavRoutes.ROUTE_DIARY)
+                            },
+                            onToggleFavoriteCard = viewModel::toggleFavoriteAdviceCard,
+                            onSetContextualAlertsEnabled = viewModel::setAdviceContextualAlertsEnabled,
+                            onToggleMutedCategory = viewModel::toggleMutedAdviceCategory
                         )
                     }
 
@@ -778,6 +849,11 @@ private fun GlucoPulseAppRoot(
                             },
                             onImportSensorFileClick = openManualSensorPicker,
                             onClearSensorDataClick = viewModel::clearSensorReadings,
+                            onSaveDeviceReminderConfig = viewModel::saveDeviceReminderConfig,
+                            onMarkSensorReplacedNow = viewModel::markSensorReplacedNow,
+                            onMarkSiteReplacedNow = viewModel::markSiteReplacedNow,
+                            onSaveEmergencyCard = viewModel::saveEmergencyCardData,
+                            onRequestNotificationPermission = requestNotificationPermissionIfNeeded,
                             onSignOutClick = {
                                 GoogleAuthHelper.signOut(
                                     credentialManager = credentialManager,
@@ -839,8 +915,10 @@ private fun GlucoPulseAppRoot(
                     preview = importState.preview,
                     selectedPeriod = importState.selectedPeriod,
                     selectedLimit = importState.selectedLimit,
+                    selectedEventTypes = importState.selectedEventTypes,
                     onSelectPeriod = viewModel::updateSensorImportPeriod,
                     onSelectLimit = viewModel::updateSensorImportLimit,
+                    onToggleEventType = viewModel::toggleSensorImportEventType,
                     onConfirmImport = viewModel::confirmSensorImport,
                     onCancel = viewModel::dismissSensorImportDialog
                 )
@@ -934,7 +1012,7 @@ private fun GlucoPulseAppRoot(
                 glucoseUnit = uiState.settings.glucoseUnit,
                 initialEntry = entry,
                 onDismiss = { editingLogFromIob = null },
-                onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2hRaw, structuredNotes ->
+                onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2hRaw, structuredNotes, ketonesMmolL, illnessDetails ->
                     viewModel.updateMealLog(
                         originalEntry = entry,
                         title = title,
@@ -945,7 +1023,9 @@ private fun GlucoPulseAppRoot(
                         note = note,
                         timestampMillis = timestampMillis,
                         postMealGlucose2hRaw = post2hRaw,
-                        structuredNotes = structuredNotes
+                        structuredNotes = structuredNotes,
+                        ketonesMmolL = ketonesMmolL,
+                        illnessDetails = illnessDetails
                     )
                     editingLogFromIob = null
                 }

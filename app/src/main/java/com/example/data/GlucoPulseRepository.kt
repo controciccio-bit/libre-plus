@@ -267,7 +267,9 @@ class GlucoPulseRepository(
         usedCamera: Boolean,
         note: String,
         timestampMillis: Long = System.currentTimeMillis(),
-        structuredNotes: String = ""
+        structuredNotes: String = "",
+        ketonesMmolL: Double? = null,
+        illnessDetails: String = ""
     ): Result<String> = saveMealLog(
         MealLogEntity(
             title = title,
@@ -279,7 +281,9 @@ class GlucoPulseRepository(
             usedCamera = usedCamera,
             note = note,
             timestampMillis = timestampMillis,
-            structuredNotes = structuredNotes
+            structuredNotes = structuredNotes,
+            ketonesMmolL = ketonesMmolL?.takeIf { it in 0.0..15.0 },
+            illnessDetails = illnessDetails.trim().take(300)
         )
     )
 
@@ -382,6 +386,18 @@ class GlucoPulseRepository(
                 updatePayload["predictedGlucose2hMgDl"] = cleanPred2h
             } else {
                 updatePayload["predictedGlucose2hMgDl"] = FieldValue.delete()
+            }
+            val cleanKetones = entry.ketonesMmolL?.takeIf { !it.isNaN() && it in 0.0..15.0 }
+            if (cleanKetones != null) {
+                updatePayload["ketonesMmolL"] = cleanKetones
+            } else {
+                updatePayload["ketonesMmolL"] = FieldValue.delete()
+            }
+            val cleanIllness = entry.illnessDetails.trim().take(300)
+            if (cleanIllness.isNotEmpty()) {
+                updatePayload["illnessDetails"] = cleanIllness
+            } else {
+                updatePayload["illnessDetails"] = FieldValue.delete()
             }
 
             docRef.update(updatePayload).await()
@@ -903,6 +919,12 @@ class GlucoPulseRepository(
         }
         entry.predictedGlucose2hMgDl?.takeIf { it in 20..600 }?.let {
             map["predictedGlucose2hMgDl"] = it.toLong()
+        }
+        entry.ketonesMmolL?.takeIf { !it.isNaN() && it in 0.0..15.0 }?.let {
+            map["ketonesMmolL"] = it
+        }
+        if (entry.illnessDetails.isNotBlank()) {
+            map["illnessDetails"] = entry.illnessDetails.trim().take(300)
         }
         return map
     }

@@ -111,6 +111,56 @@ class ReminderReceiver : BroadcastReceiver() {
                 )
             }
 
+            ReminderScheduler.ACTION_SENSOR_REMINDER_TRIGGER,
+            ReminderScheduler.ACTION_SITE_REMINDER_TRIGGER -> {
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val prefs = com.example.data.TherapyPreferences(context.applicationContext)
+                        val cfg = prefs.getDeviceReminderConfig()
+                        val kind = if (action == ReminderScheduler.ACTION_SENSOR_REMINDER_TRIGGER) {
+                            com.example.data.DeviceReminderKind.SENSOR_EXPIRY
+                        } else {
+                            com.example.data.DeviceReminderKind.NEEDLE_OR_SITE_CHANGE
+                        }
+                        ReminderScheduler.showDeviceReminderNotification(
+                            context = context.applicationContext,
+                            kind = kind,
+                            isOverdue = false,
+                            siteIsInfusionSet = cfg.siteIsInfusionSet
+                        )
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            ReminderScheduler.ACTION_SENSOR_REPLACED_NOW,
+            ReminderScheduler.ACTION_SITE_REPLACED_NOW -> {
+                val kind = if (action == ReminderScheduler.ACTION_SENSOR_REPLACED_NOW) {
+                    com.example.data.DeviceReminderKind.SENSOR_EXPIRY
+                } else {
+                    com.example.data.DeviceReminderKind.NEEDLE_OR_SITE_CHANGE
+                }
+                ReminderScheduler.cancelDeviceNotification(context, kind)
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val prefs = com.example.data.TherapyPreferences(context.applicationContext)
+                        val current = prefs.getDeviceReminderConfig()
+                        val updated = if (kind == com.example.data.DeviceReminderKind.SENSOR_EXPIRY) {
+                            com.example.data.DeviceReminderPlanner.markSensorReplaced(current)
+                        } else {
+                            com.example.data.DeviceReminderPlanner.markSiteReplaced(current)
+                        }
+                        prefs.saveDeviceReminderConfig(updated)
+                        ReminderScheduler.rescheduleDeviceReminders(context.applicationContext, updated)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
             ReminderScheduler.ACTION_SECOND_PART_DONE,
             ReminderScheduler.ACTION_SECOND_PART_SNOOZE,
             ReminderScheduler.ACTION_SECOND_PART_SKIP -> {

@@ -98,6 +98,8 @@ data class FirestoreMealLog(
     val hypoRecheckReminderScheduled: Boolean? = null,
     val structuredNotes: String? = null,
     val predictedGlucose2hMgDl: Long? = null,
+    val ketonesMmolL: Double? = null,
+    val illnessDetails: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -148,7 +150,9 @@ data class FirestoreMealLog(
             hypoRecheckAtMillis = hypoRecheckAtMillis?.takeIf { it > 0L },
             hypoRecheckReminderScheduled = hypoRecheckReminderScheduled ?: false,
             structuredNotes = structuredNotes.orEmpty().take(100),
-            predictedGlucose2hMgDl = predictedGlucose2hMgDl?.toInt()?.takeIf { it in 20..600 }
+            predictedGlucose2hMgDl = predictedGlucose2hMgDl?.toInt()?.takeIf { it in 20..600 },
+            ketonesMmolL = ketonesMmolL?.takeIf { !it.isNaN() && it in 0.0..15.0 },
+            illnessDetails = illnessDetails.orEmpty().take(300)
         )
     }
 

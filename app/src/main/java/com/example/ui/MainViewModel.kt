@@ -9,12 +9,17 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.MealAnalysisUiState
+import com.example.data.AdviceEngine
+import com.example.data.AdvicePreferencesState
 import com.example.data.AutoBackupCodec
 import com.example.data.BackupManager
 import com.example.data.BolusCalculator
 import com.example.data.BolusDeliveryMode
 import com.example.data.CarbRatioSchedule
+import com.example.data.DeviceReminderConfig
+import com.example.data.DeviceReminderPlanner
 import com.example.data.DoseCategory
+import com.example.data.EmergencyCardData
 import com.example.data.ExtendedBolusPreset
 import com.example.data.ExtendedBolusPresets
 import com.example.data.ExtendedBolusSplit
@@ -23,6 +28,8 @@ import com.example.data.DiscoveredCsvCandidate
 import com.example.data.GlucoPulseBackupPayload
 import com.example.data.GlucoPulseRepository
 import com.example.data.GlucoseUnit
+import com.example.data.ImportedEventType
+import com.example.data.ImportedSensorEvent
 import com.example.data.LastImportedSensorFile
 import com.example.data.LibreViewDownloadHelper
 import com.example.data.LibreViewScanOutcome
@@ -30,8 +37,14 @@ import com.example.data.MealLogEntity
 import com.example.data.ParameterChangeCodec
 import com.example.data.ParameterChangeEntry
 import com.example.data.ParameterChangeTracker
+import com.example.data.PatternAnalyzer
+import com.example.data.PatternCategory
 import com.example.data.PdfReportGenerator
 import com.example.data.PenRoundingStep
+import com.example.data.SensorEventCodec
+import com.example.data.SensorEventsStore
+import com.example.data.SensorStatisticsEngine
+import com.example.data.VisitQuestionGenerator
 import com.example.data.SensorImportDiagnostics
 import com.example.data.SensorImportException
 import com.example.data.SensorImportParser
@@ -86,6 +99,7 @@ sealed interface SensorImportUiState {
         val preview: SensorImportPreview,
         val selectedPeriod: SensorImportPeriod,
         val selectedLimit: Int,
+        val selectedEventTypes: Set<ImportedEventType> = preview.detectedEventTypes,
         val candidateMetadata: DiscoveredCsvCandidate? = null
     ) : SensorImportUiState
     data class Importing(val linesRead: Int) : SensorImportUiState
@@ -107,12 +121,16 @@ data class GlucoUiState(
     val parameterHistory: List<ParameterChangeEntry> = emptyList(),
     val lastAutoBackupMillis: Long = 0L,
     val sensorReadings: List<SensorReading> = emptyList(),
+    val importedSensorEvents: List<ImportedSensorEvent> = emptyList(),
     val sensorMaxReadingsLimit: Int = SensorImportParser.DEFAULT_MAX_STORED_READINGS,
     val sensorImportState: SensorImportUiState = SensorImportUiState.Idle,
     val libreViewFolderUri: String? = null,
     val libreViewFolderLabel: String? = null,
     val libreViewLastImportedFile: LastImportedSensorFile? = null,
-    val libreViewFlowState: LibreViewFlowUiState = LibreViewFlowUiState.Idle
+    val libreViewFlowState: LibreViewFlowUiState = LibreViewFlowUiState.Idle,
+    val advicePreferences: AdvicePreferencesState = AdvicePreferencesState(),
+    val deviceReminderConfig: DeviceReminderConfig = DeviceReminderConfig(),
+    val emergencyCardData: EmergencyCardData = EmergencyCardData()
 )
 
 private sealed interface StreamSlice<out T> {
@@ -200,6 +218,7 @@ class MainViewModel(
         )
 
     private val sensorReadingsStore = SensorReadingsStore(appContext, repository.preferences)
+    private val sensorEventsStore = SensorEventsStore(appContext)
     private val _sensorImportState = MutableStateFlow<SensorImportUiState>(SensorImportUiState.Idle)
     private val _libreViewFlowState = MutableStateFlow<LibreViewFlowUiState>(LibreViewFlowUiState.Idle)
     private var sensorImportJob: Job? = null
@@ -253,6 +272,7 @@ class MainViewModel(
 
     private data class SensorBundle(
         val readings: List<SensorReading>,
+        val events: List<ImportedSensorEvent>,
         val maxLimit: Int,
         val importState: SensorImportUiState,
         val libreView: LibreViewBundle
@@ -260,27 +280,63 @@ class MainViewModel(
 
     private val sensorBundleFlow = combine(
         sensorReadingsStore.readings,
+        sensorEventsStore.events,
         sensorMaxReadingsLimitFlow,
         _sensorImportState,
         libreViewBundleFlow
-    ) { readings, maxLimit, importState, libreView ->
-        SensorBundle(readings, maxLimit, importState, libreView)
+    ) { readings, events, maxLimit, importState, libreView ->
+        SensorBundle(readings, events, maxLimit, importState, libreView)
     }
+
+    private val advicePreferencesFlow: StateFlow<AdvicePreferencesState> =
+        repository.preferences.advicePreferencesFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = AdvicePreferencesState()
+        )
+
+    private val deviceReminderConfigFlow: StateFlow<DeviceReminderConfig> =
+        repository.preferences.deviceReminderConfigFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = DeviceReminderConfig()
+        )
+
+    private val emergencyCardDataFlow: StateFlow<EmergencyCardData> =
+        repository.preferences.emergencyCardDataFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = EmergencyCardData()
+        )
+
+    private val deviceAndEmergencyFlow = combine(deviceReminderConfigFlow, emergencyCardDataFlow) { d, e -> d to e }
 
     private data class LocalExtras(
         val favorites: List<FavoriteMeal>,
         val history: List<ParameterChangeEntry>,
         val lastAutoBackupMillis: Long,
-        val sensorBundle: SensorBundle
+        val sensorBundle: SensorBundle,
+        val advicePrefs: AdvicePreferencesState,
+        val deviceAndEmergency: Pair<DeviceReminderConfig, EmergencyCardData>
     )
 
     private val localExtrasFlow = combine(
         favoriteMealsFlow,
         parameterHistoryFlow,
         lastAutoBackupMillisFlow,
-        sensorBundleFlow
-    ) { favorites, history, lastBackup, sensorBundle ->
-        LocalExtras(favorites, history, lastBackup, sensorBundle)
+        sensorBundleFlow,
+        advicePreferencesFlow,
+        deviceAndEmergencyFlow
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        LocalExtras(
+            favorites = arr[0] as List<FavoriteMeal>,
+            history = arr[1] as List<ParameterChangeEntry>,
+            lastAutoBackupMillis = arr[2] as Long,
+            sensorBundle = arr[3] as SensorBundle,
+            advicePrefs = arr[4] as AdvicePreferencesState,
+            deviceAndEmergency = arr[5] as Pair<DeviceReminderConfig, EmergencyCardData>
+        )
     }
 
     private val photoStateFlow = combine(_selectedPhotoBitmap, _selectedFromCamera) { bmp, cam ->
@@ -333,12 +389,16 @@ class MainViewModel(
             parameterHistory = extras.history,
             lastAutoBackupMillis = extras.lastAutoBackupMillis,
             sensorReadings = extras.sensorBundle.readings,
+            importedSensorEvents = extras.sensorBundle.events,
             sensorMaxReadingsLimit = extras.sensorBundle.maxLimit,
             sensorImportState = extras.sensorBundle.importState,
             libreViewFolderUri = extras.sensorBundle.libreView.folderUri,
             libreViewFolderLabel = extras.sensorBundle.libreView.folderLabel,
             libreViewLastImportedFile = extras.sensorBundle.libreView.lastImportedFile,
-            libreViewFlowState = extras.sensorBundle.libreView.flowState
+            libreViewFlowState = extras.sensorBundle.libreView.flowState,
+            advicePreferences = extras.advicePrefs,
+            deviceReminderConfig = extras.deviceAndEmergency.first,
+            emergencyCardData = extras.deviceAndEmergency.second
         )
     }.stateIn(
         scope = viewModelScope,
@@ -353,6 +413,7 @@ class MainViewModel(
         ReminderScheduler.ensureChannels(appContext)
         viewModelScope.launch {
             runCatching { sensorReadingsStore.loadInitial() }
+            runCatching { sensorEventsStore.loadInitial() }
         }
         viewModelScope.launch {
             runCatching { aiAdvisor.warmUpProxyIfNeeded() }
@@ -659,7 +720,9 @@ class MainViewModel(
         note: String,
         timestampMillis: Long = System.currentTimeMillis(),
         clearAnalysisAfterSave: Boolean = true,
-        structuredNotes: String = ""
+        structuredNotes: String = "",
+        ketonesMmolL: Double? = null,
+        illnessDetails: String = ""
     ) {
         val currentSettings = uiState.value.settings
         val glucoseMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, currentSettings.glucoseUnit)
@@ -674,7 +737,9 @@ class MainViewModel(
                 usedCamera = _selectedFromCamera.value,
                 note = note,
                 timestampMillis = timestampMillis,
-                structuredNotes = structuredNotes
+                structuredNotes = structuredNotes,
+                ketonesMmolL = ketonesMmolL,
+                illnessDetails = illnessDetails
             ).onSuccess {
                 GlucoPulseWidgetProvider.requestUpdate(appContext)
                 if (clearAnalysisAfterSave) {
@@ -755,7 +820,9 @@ class MainViewModel(
         note: String,
         timestampMillis: Long,
         postMealGlucose2hRaw: String = "",
-        structuredNotes: String = originalEntry.structuredNotes
+        structuredNotes: String = originalEntry.structuredNotes,
+        ketonesMmolL: Double? = originalEntry.ketonesMmolL,
+        illnessDetails: String = originalEntry.illnessDetails
     ) {
         val currentSettings = uiState.value.settings
         val glucoseMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, currentSettings.glucoseUnit)
@@ -782,7 +849,9 @@ class MainViewModel(
                     timestampMillis = timestampMillis,
                     postMealGlucose2hMgDl = post2hMgDl,
                     postMealGlucose2hAtMillis = post2hAt,
-                    structuredNotes = structuredNotes
+                    structuredNotes = structuredNotes,
+                    ketonesMmolL = ketonesMmolL?.takeIf { it in 0.0..15.0 },
+                    illnessDetails = illnessDetails.trim().take(300)
                 )
             ).onSuccess {
                 GlucoPulseWidgetProvider.requestUpdate(appContext)
@@ -1078,13 +1147,37 @@ class MainViewModel(
 
     suspend fun generatePdfReport(periodDays: Int): Result<File> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val snap = uiState.value
+            val now = System.currentTimeMillis()
+            val stats14 = if (snap.sensorReadings.isNotEmpty()) {
+                SensorStatisticsEngine.compute(snap.sensorReadings, snap.importedSensorEvents, 14, now)
+            } else null
+            val stats90 = if (snap.sensorReadings.isNotEmpty()) {
+                SensorStatisticsEngine.compute(snap.sensorReadings, snap.importedSensorEvents, 90, now)
+            } else null
+            val patterns = PatternAnalyzer.analyze(
+                sensorReadings = snap.sensorReadings,
+                importedEvents = snap.importedSensorEvents,
+                mealLogs = snap.mealLogs,
+                settings = snap.settings,
+                periodDays = periodDays.coerceAtLeast(14),
+                nowMillis = now
+            )
+            val questions = VisitQuestionGenerator.generate(
+                patterns = patterns,
+                stats14 = stats14,
+                stats90 = stats90,
+                parameterHistory = snap.parameterHistory
+            )
             PdfReportGenerator.generate(
                 context = appContext,
                 periodDays = periodDays,
-                settings = uiState.value.settings,
-                logs = uiState.value.mealLogs,
-                parameterHistory = uiState.value.parameterHistory,
-                sensorReadings = uiState.value.sensorReadings
+                settings = snap.settings,
+                logs = snap.mealLogs,
+                parameterHistory = snap.parameterHistory,
+                sensorReadings = snap.sensorReadings,
+                importedEvents = snap.importedSensorEvents,
+                visitQuestions = questions
             )
         }
 
@@ -1274,12 +1367,15 @@ class MainViewModel(
                         SensorImportPeriod.LAST_90_DAYS.takeIf { preview.countLast90Days > 0 } ?: SensorImportPeriod.LAST_14_DAYS
                     else -> SensorImportPeriod.ALL
                 }
+                val availableInPreview = preview.eventCountsAll.filterValues { it > 0 }.keys
+                    .ifEmpty { preview.detectedEventTypes }
                 _sensorImportState.value = SensorImportUiState.PreviewReady(
                     uriString = uri.toString(),
                     fileName = fileName,
                     preview = preview,
                     selectedPeriod = defaultPeriod,
                     selectedLimit = defaultLimit,
+                    selectedEventTypes = availableInPreview,
                     candidateMetadata = candidateMetadata
                 )
             }.onFailure { err ->
@@ -1309,11 +1405,26 @@ class MainViewModel(
         _sensorImportState.value = current.copy(selectedLimit = safe)
     }
 
+    fun toggleSensorImportEventType(type: ImportedEventType) {
+        val current = _sensorImportState.value as? SensorImportUiState.PreviewReady ?: return
+        val updated = if (type in current.selectedEventTypes) {
+            current.selectedEventTypes - type
+        } else {
+            current.selectedEventTypes + type
+        }
+        _sensorImportState.value = current.copy(selectedEventTypes = updated)
+    }
+
     fun confirmSensorImport() {
         val ready = _sensorImportState.value as? SensorImportUiState.PreviewReady ?: return
+        if (ready.selectedEventTypes.isEmpty()) {
+            _snackbarMessage.value = "Seleziona almeno un tipo di dato da importare."
+            return
+        }
         val uri = runCatching { Uri.parse(ready.uriString) }.getOrNull() ?: return
         val period = ready.selectedPeriod
         val limit = ready.selectedLimit
+        val selectedTypes = ready.selectedEventTypes
         val maxTs = ready.preview.lastTimestampMillis
         val now = System.currentTimeMillis()
         val anchorMillis = if (maxTs != null) {
@@ -1341,6 +1452,7 @@ class MainViewModel(
                                 period = period,
                                 maxStoredReadings = limit,
                                 referenceNowMillis = anchorMillis,
+                                selectedEventTypes = selectedTypes,
                                 onProgress = { lines ->
                                     _sensorImportState.value = SensorImportUiState.Importing(lines)
                                 },
@@ -1353,13 +1465,35 @@ class MainViewModel(
 
             result.onSuccess { importRes ->
                 repository.preferences.saveSensorMaxReadingsLimit(limit)
-                val existing = sensorReadingsStore.readings.value
-                val mergeRes = SensorImportParser.mergeReadingsByTimestamp(
-                    existing = existing,
-                    incoming = importRes.readings,
-                    maxReadings = limit
-                )
-                sensorReadingsStore.saveReadings(mergeRes.readings, limit)
+
+                var addedReadings = 0
+                var existingReadingsIgnored = 0
+                var trimmedReadings = importRes.diagnostics.trimmedByLimitRows
+                if (ImportedEventType.GLUCOSE_SENSOR in selectedTypes && importRes.readings.isNotEmpty()) {
+                    val existing = sensorReadingsStore.readings.value
+                    val mergeRes = SensorImportParser.mergeReadingsByTimestamp(
+                        existing = existing,
+                        incoming = importRes.readings,
+                        maxReadings = limit
+                    )
+                    sensorReadingsStore.saveReadings(mergeRes.readings, limit)
+                    addedReadings = mergeRes.newlyAddedCount
+                    existingReadingsIgnored = mergeRes.alreadyPresentCount
+                    trimmedReadings += mergeRes.trimmedCount
+                }
+
+                var addedEvents = 0
+                var existingEventsIgnored = 0
+                if (importRes.importedEvents.isNotEmpty()) {
+                    val eventMerge = SensorEventCodec.mergeEvents(
+                        existing = sensorEventsStore.events.value,
+                        incoming = importRes.importedEvents
+                    )
+                    sensorEventsStore.saveEvents(eventMerge.events)
+                    addedEvents = eventMerge.newlyAddedCount
+                    existingEventsIgnored = eventMerge.alreadyPresentCount
+                }
+
                 ready.candidateMetadata?.let { meta ->
                     repository.preferences.saveLibreViewLastImportedFile(
                         LastImportedSensorFile(
@@ -1372,28 +1506,32 @@ class MainViewModel(
                 }
                 _sensorImportState.value = SensorImportUiState.Idle
                 val numFmt = NumberFormat.getIntegerInstance(Locale.ITALY)
+                val totalAdded = addedReadings + addedEvents
+                val totalIgnored = existingReadingsIgnored + existingEventsIgnored
                 val msg = buildString {
-                    if (mergeRes.newlyAddedCount == 0 && mergeRes.alreadyPresentCount > 0) {
-                        append("Nessuna nuova lettura aggiunta: tutte le ${numFmt.format(mergeRes.alreadyPresentCount)} letture erano già presenti (nessun duplicato).")
+                    if (totalAdded == 0 && totalIgnored > 0) {
+                        append("Nessun nuovo dato aggiunto: tutti i ${numFmt.format(totalIgnored)} elementi erano già presenti (nessun duplicato).")
                     } else {
-                        append("Importate ${numFmt.format(mergeRes.newlyAddedCount)} nuove letture (${period.labelIt})")
-                        if (mergeRes.alreadyPresentCount > 0) {
-                            append(" • ${numFmt.format(mergeRes.alreadyPresentCount)} già presenti ignorate")
+                        append("Importati (${period.labelIt}): ")
+                        val parts = buildList {
+                            if (addedReadings > 0) add("${numFmt.format(addedReadings)} letture glucosio")
+                            if (addedEvents > 0) add("${numFmt.format(addedEvents)} eventi")
+                        }
+                        append(if (parts.isEmpty()) "0 elementi" else parts.joinToString(" e "))
+                        if (totalIgnored > 0) {
+                            append(" • ${numFmt.format(totalIgnored)} duplicati ignorati")
                         }
                         if (importRes.convertedFromMmol) {
-                            append(" • convertite da mmol/L (× 18,018)")
+                            append(" • convertiti da mmol/L (× 18,018)")
                         }
-                        val totalTrimmed = importRes.diagnostics.trimmedByLimitRows + mergeRes.trimmedCount
-                        if (totalTrimmed > 0) {
-                            append(" • limitate alle ${numFmt.format(limit)} più recenti")
-                        }
-                        if (importRes.diagnostics.duplicateTimestamps > 0) {
-                            append(" • ${numFmt.format(importRes.diagnostics.duplicateTimestamps)} duplicati nel file uniti")
+                        if (trimmedReadings > 0) {
+                            append(" • glucosio limitato alle ${numFmt.format(limit)} recenti")
                         }
                         append(".")
                     }
                 }
                 _snackbarMessage.value = msg
+                checkAndNotifyNewPatternTip()
             }.onFailure { err ->
                 if (err is CancellationException) {
                     _sensorImportState.value = SensorImportUiState.Idle
@@ -1443,7 +1581,84 @@ class MainViewModel(
     fun clearSensorReadings() {
         viewModelScope.launch {
             sensorReadingsStore.clear()
-            _snackbarMessage.value = "Dati sensore importati rimossi."
+            sensorEventsStore.clear()
+            _snackbarMessage.value = "Dati ed eventi storici del sensore rimossi."
+        }
+    }
+
+    fun toggleFavoriteAdviceCard(cardId: String) {
+        viewModelScope.launch {
+            repository.preferences.toggleFavoriteAdviceCard(cardId)
+        }
+    }
+
+    fun setAdviceContextualAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setAdviceContextualAlertsEnabled(enabled)
+        }
+    }
+
+    fun toggleMutedAdviceCategory(category: PatternCategory) {
+        viewModelScope.launch {
+            repository.preferences.toggleMutedAdviceCategory(category)
+        }
+    }
+
+    fun checkAndNotifyNewPatternTip() {
+        viewModelScope.launch {
+            val snap = uiState.value
+            if (!snap.advicePreferences.contextualAlertsEnabled) return@launch
+            val patterns = withContext(Dispatchers.Default) {
+                PatternAnalyzer.analyze(
+                    sensorReadings = snap.sensorReadings,
+                    importedEvents = snap.importedSensorEvents,
+                    mealLogs = snap.mealLogs,
+                    settings = snap.settings,
+                    periodDays = 14
+                )
+            }
+            val nextTip = AdviceEngine.selectNextUnnotifiedTip(patterns, snap.advicePreferences) ?: return@launch
+            ReminderScheduler.showContextualAdviceNotification(
+                context = appContext,
+                signature = nextTip.signature,
+                title = "Osservazione: ${nextTip.categoryLabel}",
+                message = nextTip.prudentMessage
+            )
+            repository.preferences.markAdviceSignatureNotified(nextTip.signature)
+        }
+    }
+
+    fun saveDeviceReminderConfig(config: DeviceReminderConfig) {
+        viewModelScope.launch {
+            repository.preferences.saveDeviceReminderConfig(config)
+            ReminderScheduler.rescheduleDeviceReminders(appContext, config)
+        }
+    }
+
+    fun markSensorReplacedNow() {
+        viewModelScope.launch {
+            val updated = DeviceReminderPlanner.markSensorReplaced(uiState.value.deviceReminderConfig)
+            repository.preferences.saveDeviceReminderConfig(updated)
+            ReminderScheduler.cancelDeviceNotification(appContext, com.example.data.DeviceReminderKind.SENSOR_EXPIRY)
+            ReminderScheduler.rescheduleDeviceReminders(appContext, updated)
+            _snackbarMessage.value = "Sostituzione sensore registrata: nuovo promemoria programmato."
+        }
+    }
+
+    fun markSiteReplacedNow() {
+        viewModelScope.launch {
+            val updated = DeviceReminderPlanner.markSiteReplaced(uiState.value.deviceReminderConfig)
+            repository.preferences.saveDeviceReminderConfig(updated)
+            ReminderScheduler.cancelDeviceNotification(appContext, com.example.data.DeviceReminderKind.NEEDLE_OR_SITE_CHANGE)
+            ReminderScheduler.rescheduleDeviceReminders(appContext, updated)
+            _snackbarMessage.value = "Cambio ago/set registrato: nuovo promemoria programmato."
+        }
+    }
+
+    fun saveEmergencyCardData(card: EmergencyCardData) {
+        viewModelScope.launch {
+            repository.preferences.saveEmergencyCardData(card)
+            _snackbarMessage.value = "Scheda di emergenza salvata localmente."
         }
     }
 

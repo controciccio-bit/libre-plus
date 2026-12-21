@@ -39,6 +39,12 @@ class TherapyPreferences(private val context: Context) {
         val LIBREVIEW_TREE_URI = stringPreferencesKey("libreview_download_tree_uri")
         val LIBREVIEW_TREE_LABEL = stringPreferencesKey("libreview_download_tree_label")
         val LIBREVIEW_LAST_IMPORT_JSON = stringPreferencesKey("libreview_last_imported_file_json")
+        val ADVICE_FAVORITE_CARD_IDS = stringPreferencesKey("advice_favorite_card_ids")
+        val ADVICE_CONTEXTUAL_ENABLED = booleanPreferencesKey("advice_contextual_enabled")
+        val ADVICE_MUTED_CATEGORIES = stringPreferencesKey("advice_muted_categories")
+        val ADVICE_NOTIFIED_SIGNATURES = stringPreferencesKey("advice_notified_signatures")
+        val DEVICE_REMINDERS_JSON = stringPreferencesKey("device_reminders_json")
+        val EMERGENCY_CARD_JSON = stringPreferencesKey("emergency_card_json")
     }
 
     val favoriteMealsFlow: Flow<List<FavoriteMeal>> = context.therapyDataStore.data.map { prefs ->
@@ -76,6 +82,40 @@ class TherapyPreferences(private val context: Context) {
 
     val libreViewLastImportedFileFlow: Flow<LastImportedSensorFile?> = context.therapyDataStore.data.map { prefs ->
         LastImportedSensorFile.decode(prefs[Keys.LIBREVIEW_LAST_IMPORT_JSON])
+    }
+
+    val advicePreferencesFlow: Flow<AdvicePreferencesState> = context.therapyDataStore.data.map { prefs ->
+        val favs = (prefs[Keys.ADVICE_FAVORITE_CARD_IDS] ?: "")
+            .split("|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val muted = (prefs[Keys.ADVICE_MUTED_CATEGORIES] ?: "")
+            .split("|")
+            .mapNotNull { token ->
+                val cleaned = token.trim()
+                PatternCategory.entries.firstOrNull { it.name == cleaned }
+            }
+            .toSet()
+        val notified = (prefs[Keys.ADVICE_NOTIFIED_SIGNATURES] ?: "")
+            .split("|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        AdvicePreferencesState(
+            favoriteCardIds = favs,
+            contextualAlertsEnabled = prefs[Keys.ADVICE_CONTEXTUAL_ENABLED] ?: true,
+            mutedCategories = muted,
+            notifiedSignatures = notified
+        )
+    }
+
+    val deviceReminderConfigFlow: Flow<DeviceReminderConfig> = context.therapyDataStore.data.map { prefs ->
+        DeviceReminderPlanner.decodeJson(prefs[Keys.DEVICE_REMINDERS_JSON])
+    }
+
+    val emergencyCardDataFlow: Flow<EmergencyCardData> = context.therapyDataStore.data.map { prefs ->
+        EmergencyCardCodec.decodeJson(prefs[Keys.EMERGENCY_CARD_JSON])
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -246,6 +286,71 @@ class TherapyPreferences(private val context: Context) {
             } else {
                 it[Keys.LIBREVIEW_LAST_IMPORT_JSON] = LastImportedSensorFile.encode(record)
             }
+        }
+    }
+
+    suspend fun toggleFavoriteAdviceCard(cardId: String) {
+        context.therapyDataStore.edit { prefs ->
+            val current = (prefs[Keys.ADVICE_FAVORITE_CARD_IDS] ?: "")
+                .split("|")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+            if (!current.add(cardId)) current.remove(cardId)
+            prefs[Keys.ADVICE_FAVORITE_CARD_IDS] = current.joinToString("|")
+        }
+    }
+
+    suspend fun setAdviceContextualAlertsEnabled(enabled: Boolean) {
+        context.therapyDataStore.edit { prefs ->
+            prefs[Keys.ADVICE_CONTEXTUAL_ENABLED] = enabled
+        }
+    }
+
+    suspend fun toggleMutedAdviceCategory(category: PatternCategory) {
+        context.therapyDataStore.edit { prefs ->
+            val current = (prefs[Keys.ADVICE_MUTED_CATEGORIES] ?: "")
+                .split("|")
+                .mapNotNull { t -> PatternCategory.entries.firstOrNull { it.name == t.trim() } }
+                .toMutableSet()
+            if (!current.add(category)) current.remove(category)
+            prefs[Keys.ADVICE_MUTED_CATEGORIES] = current.joinToString("|") { it.name }
+        }
+    }
+
+    suspend fun markAdviceSignatureNotified(signature: String) {
+        if (signature.isBlank()) return
+        context.therapyDataStore.edit { prefs ->
+            val current = (prefs[Keys.ADVICE_NOTIFIED_SIGNATURES] ?: "")
+                .split("|")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            if (signature !in current) {
+                current.add(signature)
+                if (current.size > 100) current.removeAt(0)
+                prefs[Keys.ADVICE_NOTIFIED_SIGNATURES] = current.joinToString("|")
+            }
+        }
+    }
+
+    suspend fun clearNotifiedAdviceHistory() {
+        context.therapyDataStore.edit { prefs ->
+            prefs.remove(Keys.ADVICE_NOTIFIED_SIGNATURES)
+        }
+    }
+
+    suspend fun getDeviceReminderConfig(): DeviceReminderConfig = deviceReminderConfigFlow.first()
+
+    suspend fun saveDeviceReminderConfig(config: DeviceReminderConfig) {
+        context.therapyDataStore.edit { prefs ->
+            prefs[Keys.DEVICE_REMINDERS_JSON] = DeviceReminderPlanner.encodeJson(config)
+        }
+    }
+
+    suspend fun saveEmergencyCardData(card: EmergencyCardData) {
+        context.therapyDataStore.edit { prefs ->
+            prefs[Keys.EMERGENCY_CARD_JSON] = EmergencyCardCodec.encodeJson(card)
         }
     }
 
