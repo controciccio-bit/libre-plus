@@ -35,6 +35,7 @@ class TherapyPreferences(private val context: Context) {
         val LAST_AUTO_BACKUP_MILLIS = androidx.datastore.preferences.core.longPreferencesKey("last_auto_backup_millis")
         val AUTO_BACKUP_URI = stringPreferencesKey("auto_backup_uri")
         val SENSOR_READINGS = stringPreferencesKey("imported_sensor_readings_json")
+        val SENSOR_MAX_READINGS_LIMIT = intPreferencesKey("sensor_max_readings_limit")
     }
 
     val favoriteMealsFlow: Flow<List<FavoriteMeal>> = context.therapyDataStore.data.map { prefs ->
@@ -55,6 +56,11 @@ class TherapyPreferences(private val context: Context) {
 
     val sensorReadingsRawFlow: Flow<String?> = context.therapyDataStore.data.map { prefs ->
         prefs[Keys.SENSOR_READINGS]
+    }
+
+    val sensorMaxReadingsLimitFlow: Flow<Int> = context.therapyDataStore.data.map { prefs ->
+        (prefs[Keys.SENSOR_MAX_READINGS_LIMIT] ?: SensorImportParser.DEFAULT_MAX_STORED_READINGS)
+            .coerceIn(500, SensorImportParser.MAX_CONFIGURABLE_READINGS)
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -192,9 +198,17 @@ class TherapyPreferences(private val context: Context) {
 
     suspend fun getAutoBackupUri(): String? = autoBackupUriFlow.first()
 
+    suspend fun getLegacySensorReadingsRaw(): String? = sensorReadingsRawFlow.first()
+
     suspend fun saveSensorReadingsRaw(rawJson: String) {
         context.therapyDataStore.edit {
             it[Keys.SENSOR_READINGS] = rawJson
+        }
+    }
+
+    suspend fun saveSensorMaxReadingsLimit(limit: Int) {
+        context.therapyDataStore.edit {
+            it[Keys.SENSOR_MAX_READINGS_LIMIT] = limit.coerceIn(500, SensorImportParser.MAX_CONFIGURABLE_READINGS)
         }
     }
 

@@ -28,10 +28,19 @@ import com.example.data.ParameterChangeEntry
 import com.example.data.ParameterChangeTracker
 import com.example.data.PdfReportGenerator
 import com.example.data.PenRoundingStep
+import com.example.data.SensorImportDiagnostics
+import com.example.data.SensorImportException
 import com.example.data.SensorImportParser
+import com.example.data.SensorImportPeriod
+import com.example.data.SensorImportPreview
 import com.example.data.SensorReading
+import com.example.data.SensorReadingsStore
 import com.example.widget.GlucoPulseWidgetProvider
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
+import java.text.NumberFormat
+import java.util.Locale
 import com.example.data.SecondPartAction
 import com.example.data.SecondPartOutcomeHelper
 import com.example.data.SecondPartStatus
@@ -39,6 +48,8 @@ import com.example.data.TherapySettings
 import com.example.notifications.ReminderScheduler
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,7 +58,23 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface SensorImportUiState {
+    data object Idle : SensorImportUiState
+    data class Scanning(val linesRead: Int) : SensorImportUiState
+    data class PreviewReady(
+        val uriString: String,
+        val fileName: String,
+        val preview: SensorImportPreview,
+        val selectedPeriod: SensorImportPeriod,
+        val selectedLimit: Int
+    ) : SensorImportUiState
+    data class Importing(val linesRead: Int) : SensorImportUiState
+    data class Error(val diagnostics: SensorImportDiagnostics) : SensorImportUiState
+}
 
 data class GlucoUiState(
     val settings: TherapySettings = TherapySettings(),
@@ -63,7 +90,9 @@ data class GlucoUiState(
     val favoriteMeals: List<FavoriteMeal> = emptyList(),
     val parameterHistory: List<ParameterChangeEntry> = emptyList(),
     val lastAutoBackupMillis: Long = 0L,
-    val sensorReadings: List<SensorReading> = emptyList()
+    val sensorReadings: List<SensorReading> = emptyList(),
+    val sensorMaxReadingsLimit: Int = SensorImportParser.DEFAULT_MAX_STORED_READINGS,
+    val sensorImportState: SensorImportUiState = SensorImportUiState.Idle
 )
 
 private sealed interface StreamSlice<out T> {
@@ -150,29 +179,45 @@ class MainViewModel(
             initialValue = 0L
         )
 
-    private val sensorReadingsFlow: StateFlow<List<SensorReading>> =
-        repository.preferences.sensorReadingsRawFlow
-            .map { SensorImportParser.decode(it) }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5_000),
-                initialValue = emptyList()
-            )
+    private val sensorReadingsStore = SensorReadingsStore(appContext, repository.preferences)
+    private val _sensorImportState = MutableStateFlow<SensorImportUiState>(SensorImportUiState.Idle)
+    private var sensorImportJob: Job? = null
+
+    private val sensorMaxReadingsLimitFlow: StateFlow<Int> =
+        repository.preferences.sensorMaxReadingsLimitFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = SensorImportParser.DEFAULT_MAX_STORED_READINGS
+        )
+
+    private data class SensorBundle(
+        val readings: List<SensorReading>,
+        val maxLimit: Int,
+        val importState: SensorImportUiState
+    )
+
+    private val sensorBundleFlow = combine(
+        sensorReadingsStore.readings,
+        sensorMaxReadingsLimitFlow,
+        _sensorImportState
+    ) { readings, maxLimit, importState ->
+        SensorBundle(readings, maxLimit, importState)
+    }
 
     private data class LocalExtras(
         val favorites: List<FavoriteMeal>,
         val history: List<ParameterChangeEntry>,
         val lastAutoBackupMillis: Long,
-        val sensorReadings: List<SensorReading>
+        val sensorBundle: SensorBundle
     )
 
     private val localExtrasFlow = combine(
         favoriteMealsFlow,
         parameterHistoryFlow,
         lastAutoBackupMillisFlow,
-        sensorReadingsFlow
-    ) { favorites, history, lastBackup, sensor ->
-        LocalExtras(favorites, history, lastBackup, sensor)
+        sensorBundleFlow
+    ) { favorites, history, lastBackup, sensorBundle ->
+        LocalExtras(favorites, history, lastBackup, sensorBundle)
     }
 
     private val photoStateFlow = combine(_selectedPhotoBitmap, _selectedFromCamera) { bmp, cam ->
@@ -224,7 +269,9 @@ class MainViewModel(
             favoriteMeals = extras.favorites,
             parameterHistory = extras.history,
             lastAutoBackupMillis = extras.lastAutoBackupMillis,
-            sensorReadings = extras.sensorReadings
+            sensorReadings = extras.sensorBundle.readings,
+            sensorMaxReadingsLimit = extras.sensorBundle.maxLimit,
+            sensorImportState = extras.sensorBundle.importState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -237,6 +284,9 @@ class MainViewModel(
 
     init {
         ReminderScheduler.ensureChannels(appContext)
+        viewModelScope.launch {
+            runCatching { sensorReadingsStore.loadInitial() }
+        }
         viewModelScope.launch {
             runCatching { aiAdvisor.warmUpProxyIfNeeded() }
         }
@@ -989,22 +1039,185 @@ class MainViewModel(
         }
     }
 
-    fun importSensorFileContent(rawContent: String) {
-        SensorImportParser.parseFileContent(rawContent)
-            .onSuccess { readings ->
-                viewModelScope.launch {
-                    repository.preferences.saveSensorReadingsRaw(SensorImportParser.encode(readings))
-                    _snackbarMessage.value = "Importate ${readings.size} letture dal file sensore."
+    fun startSensorImportPreview(uri: Uri, fileName: String) {
+        sensorImportJob?.cancel()
+        _sensorImportState.value = SensorImportUiState.Scanning(linesRead = 0)
+        sensorImportJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: throw SensorImportException(
+                            SensorImportDiagnostics(
+                                linesRead = 0,
+                                reason = "Impossibile aprire il file selezionato."
+                            )
+                        )
+                    stream.use { input ->
+                        BufferedReader(InputStreamReader(input, Charsets.UTF_8), 32 * 1024).use { reader ->
+                            SensorImportParser.previewStream(
+                                reader = reader,
+                                referenceNowMillis = System.currentTimeMillis(),
+                                onProgress = { lines ->
+                                    _sensorImportState.value = SensorImportUiState.Scanning(lines)
+                                },
+                                isCancelled = { !this@launch.isActive }
+                            ).getOrThrow()
+                        }
+                    }
                 }
             }
-            .onFailure { err ->
-                _snackbarMessage.value = err.localizedMessage ?: "File sensore non valido."
+
+            result.onSuccess { preview ->
+                val defaultLimit = sensorMaxReadingsLimitFlow.value
+                val defaultPeriod = when {
+                    preview.countLast14Days > 0 && preview.validCountTotal > defaultLimit ->
+                        SensorImportPeriod.LAST_90_DAYS.takeIf { preview.countLast90Days > 0 } ?: SensorImportPeriod.LAST_14_DAYS
+                    else -> SensorImportPeriod.ALL
+                }
+                _sensorImportState.value = SensorImportUiState.PreviewReady(
+                    uriString = uri.toString(),
+                    fileName = fileName,
+                    preview = preview,
+                    selectedPeriod = defaultPeriod,
+                    selectedLimit = defaultLimit
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) {
+                    _sensorImportState.value = SensorImportUiState.Idle
+                    _snackbarMessage.value = "Analisi file sensore annullata."
+                } else {
+                    val diag = (err as? SensorImportException)?.diagnostics
+                        ?: SensorImportDiagnostics(
+                            linesRead = 0,
+                            reason = err.localizedMessage ?: "Errore durante la lettura del file sensore."
+                        )
+                    _sensorImportState.value = SensorImportUiState.Error(diag)
+                }
             }
+        }
+    }
+
+    fun updateSensorImportPeriod(period: SensorImportPeriod) {
+        val current = _sensorImportState.value as? SensorImportUiState.PreviewReady ?: return
+        _sensorImportState.value = current.copy(selectedPeriod = period)
+    }
+
+    fun updateSensorImportLimit(limit: Int) {
+        val safe = limit.coerceIn(500, SensorImportParser.MAX_CONFIGURABLE_READINGS)
+        val current = _sensorImportState.value as? SensorImportUiState.PreviewReady ?: return
+        _sensorImportState.value = current.copy(selectedLimit = safe)
+    }
+
+    fun confirmSensorImport() {
+        val ready = _sensorImportState.value as? SensorImportUiState.PreviewReady ?: return
+        val uri = runCatching { Uri.parse(ready.uriString) }.getOrNull() ?: return
+        val period = ready.selectedPeriod
+        val limit = ready.selectedLimit
+        val maxTs = ready.preview.lastTimestampMillis
+        val now = System.currentTimeMillis()
+        val anchorMillis = if (maxTs != null) {
+            SensorImportParser.chooseAnchorMillis(maxTs, now)
+        } else {
+            now
+        }
+
+        sensorImportJob?.cancel()
+        _sensorImportState.value = SensorImportUiState.Importing(linesRead = 0)
+        sensorImportJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: throw SensorImportException(
+                            SensorImportDiagnostics(
+                                linesRead = 0,
+                                reason = "Impossibile riaprire il file selezionato per l'importazione."
+                            )
+                        )
+                    stream.use { input ->
+                        BufferedReader(InputStreamReader(input, Charsets.UTF_8), 32 * 1024).use { reader ->
+                            SensorImportParser.parseStream(
+                                reader = reader,
+                                period = period,
+                                maxStoredReadings = limit,
+                                referenceNowMillis = anchorMillis,
+                                onProgress = { lines ->
+                                    _sensorImportState.value = SensorImportUiState.Importing(lines)
+                                },
+                                isCancelled = { !this@launch.isActive }
+                            ).getOrThrow()
+                        }
+                    }
+                }
+            }
+
+            result.onSuccess { importRes ->
+                repository.preferences.saveSensorMaxReadingsLimit(limit)
+                sensorReadingsStore.saveReadings(importRes.readings, limit)
+                _sensorImportState.value = SensorImportUiState.Idle
+                val numFmt = NumberFormat.getIntegerInstance(Locale.ITALY)
+                val msg = buildString {
+                    append("Importate ${numFmt.format(importRes.readings.size)} letture (${period.labelIt})")
+                    if (importRes.convertedFromMmol) {
+                        append(" • convertite da mmol/L (× 18,018)")
+                    }
+                    if (importRes.diagnostics.trimmedByLimitRows > 0) {
+                        append(" • limitate alle ${numFmt.format(limit)} più recenti (${numFmt.format(importRes.diagnostics.trimmedByLimitRows)} escluse)")
+                    }
+                    if (importRes.diagnostics.duplicateTimestamps > 0) {
+                        append(" • ${numFmt.format(importRes.diagnostics.duplicateTimestamps)} duplicati saltati")
+                    }
+                    append(".")
+                }
+                _snackbarMessage.value = msg
+            }.onFailure { err ->
+                if (err is CancellationException) {
+                    _sensorImportState.value = SensorImportUiState.Idle
+                    _snackbarMessage.value = "Importazione annullata dall'utente."
+                } else {
+                    val diag = (err as? SensorImportException)?.diagnostics
+                        ?: SensorImportDiagnostics(
+                            linesRead = 0,
+                            reason = err.localizedMessage ?: "Errore durante l'importazione del file sensore."
+                        )
+                    _sensorImportState.value = SensorImportUiState.Error(diag)
+                }
+            }
+        }
+    }
+
+    fun cancelSensorImport() {
+        sensorImportJob?.cancel()
+        sensorImportJob = null
+        _sensorImportState.value = SensorImportUiState.Idle
+    }
+
+    fun dismissSensorImportDialog() {
+        _sensorImportState.value = SensorImportUiState.Idle
+    }
+
+    fun importSensorFileContent(rawContent: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                SensorImportParser.parseFileContent(rawContent)
+            }
+            res.onSuccess { readings ->
+                val limit = sensorMaxReadingsLimitFlow.value
+                sensorReadingsStore.saveReadings(readings, limit)
+                _snackbarMessage.value = "Importate ${readings.size} letture dal file sensore."
+            }.onFailure { err ->
+                val diag = (err as? SensorImportException)?.diagnostics
+                    ?: SensorImportDiagnostics(
+                        linesRead = 0,
+                        reason = err.localizedMessage ?: "File sensore non valido."
+                    )
+                _sensorImportState.value = SensorImportUiState.Error(diag)
+            }
+        }
     }
 
     fun clearSensorReadings() {
         viewModelScope.launch {
-            repository.preferences.saveSensorReadingsRaw("")
+            sensorReadingsStore.clear()
             _snackbarMessage.value = "Dati sensore importati rimossi."
         }
     }

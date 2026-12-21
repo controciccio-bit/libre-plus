@@ -378,20 +378,18 @@ private fun GlucoPulseAppRoot(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                val readRes = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                            it.readText()
-                        } ?: error("Impossibile leggere il file sensore.")
-                    }
+            val fileName = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
-                readRes.onSuccess { raw ->
-                    viewModel.importSensorFileContent(raw)
-                }.onFailure { err ->
-                    viewModel.showMessage(err.localizedMessage ?: "Errore lettura file sensore.")
-                }
-            }
+            }.getOrNull().orEmpty().ifBlank { "file_sensore.csv" }
+            viewModel.startSensorImportPreview(uri, fileName)
         }
     }
 
@@ -739,6 +737,42 @@ private fun GlucoPulseAppRoot(
                 },
                 onDismiss = { pendingBackupImport = null }
             )
+        }
+
+        when (val importState = uiState.sensorImportState) {
+            is com.example.ui.SensorImportUiState.Scanning -> {
+                com.example.ui.components.SensorImportProgressDialog(
+                    title = "Analisi file sensore",
+                    linesRead = importState.linesRead,
+                    onCancel = viewModel::cancelSensorImport
+                )
+            }
+            is com.example.ui.SensorImportUiState.Importing -> {
+                com.example.ui.components.SensorImportProgressDialog(
+                    title = "Importazione letture",
+                    linesRead = importState.linesRead,
+                    onCancel = viewModel::cancelSensorImport
+                )
+            }
+            is com.example.ui.SensorImportUiState.PreviewReady -> {
+                com.example.ui.components.SensorImportPreviewDialog(
+                    fileName = importState.fileName,
+                    preview = importState.preview,
+                    selectedPeriod = importState.selectedPeriod,
+                    selectedLimit = importState.selectedLimit,
+                    onSelectPeriod = viewModel::updateSensorImportPeriod,
+                    onSelectLimit = viewModel::updateSensorImportLimit,
+                    onConfirmImport = viewModel::confirmSensorImport,
+                    onCancel = viewModel::dismissSensorImportDialog
+                )
+            }
+            is com.example.ui.SensorImportUiState.Error -> {
+                com.example.ui.components.SensorImportErrorDialog(
+                    diagnostics = importState.diagnostics,
+                    onDismiss = viewModel::dismissSensorImportDialog
+                )
+            }
+            com.example.ui.SensorImportUiState.Idle -> Unit
         }
 
         editingLogFromIob?.let { entry ->

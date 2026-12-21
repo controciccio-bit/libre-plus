@@ -488,6 +488,8 @@ fun ParametersScreen(
                 SensorImportCard(
                     readingsCount = uiState.sensorReadings.size,
                     latestReading = uiState.sensorReadings.firstOrNull(),
+                    oldestReading = uiState.sensorReadings.lastOrNull(),
+                    maxReadingsLimit = uiState.sensorMaxReadingsLimit,
                     glucoseUnit = settings.glucoseUnit,
                     onImportFileClick = onImportSensorFileClick,
                     onClearSensorDataClick = onClearSensorDataClick
