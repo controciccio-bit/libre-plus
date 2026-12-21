@@ -50,12 +50,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.BolusCalculator
 import com.example.data.CarbRatioPresets
 import com.example.data.CarbRatioSchedule
+import com.example.data.ExtendedBolusPreset
 import com.example.data.GlucoseUnit
 import com.example.data.PenRoundingStep
 import com.example.data.TherapySettings
 import com.example.ui.GlucoUiState
+import com.example.ui.components.BackupRestoreCard
 import com.example.ui.components.CarbRatioScheduleEditorDialog
 import com.example.ui.components.CarbRatioSchedulesCard
+import com.example.ui.components.DeliveryAndSafetySettingsCard
+import com.example.ui.components.ExtendedBolusPresetsCard
 import com.example.ui.theme.LocalGlucoseColors
 import java.util.Locale
 
@@ -72,6 +76,15 @@ fun ParametersScreen(
         glucoseUnit: GlucoseUnit,
         carbRatioSchedules: List<CarbRatioSchedule>
     ) -> Unit,
+    onSaveSafetyAndMode: (
+        useInsulinPump: Boolean,
+        highDoseThresholdUnits: Double,
+        enableTwoHourReminder: Boolean
+    ) -> Unit,
+    onAddCustomPreset: (label: String, immediatePercent: Int, durationHours: Int) -> Unit,
+    onDeleteCustomPreset: (ExtendedBolusPreset) -> Unit,
+    onExportBackupClick: () -> Unit,
+    onImportBackupClick: () -> Unit,
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -410,6 +423,31 @@ fun ParametersScreen(
                     onClearAllSchedulesClick = {
                         persistWithSchedules(emptyList())
                     }
+                )
+            }
+
+            item {
+                DeliveryAndSafetySettingsCard(
+                    useInsulinPump = settings.useInsulinPump,
+                    highDoseThresholdUnits = settings.highDoseConfirmationThresholdUnits,
+                    enableTwoHourReminder = settings.enableTwoHourGlucoseReminder,
+                    onSaveSafetyAndMode = onSaveSafetyAndMode
+                )
+            }
+
+            item {
+                ExtendedBolusPresetsCard(
+                    customPresets = settings.extendedBolusPresets.filter { !it.isBuiltIn },
+                    onAddPreset = onAddCustomPreset,
+                    onDeletePreset = onDeleteCustomPreset
+                )
+            }
+
+            item {
+                BackupRestoreCard(
+                    diaryCount = uiState.mealLogs.size,
+                    onExportBackupClick = onExportBackupClick,
+                    onImportBackupClick = onImportBackupClick
                 )
             }
 

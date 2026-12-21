@@ -223,6 +223,36 @@ fun ActiveInsulinScreen(
                             }
                         }
 
+                        if (summary.extendedActiveUnits > 0.0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Quota immediata: ${formatIobUnits(summary.immediateActiveUnits)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Quota prolungata: ${formatIobUnits(summary.extendedActiveUnits)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = "Durata azione insulina rapida",
@@ -325,6 +355,13 @@ fun ActiveInsulinScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (entry.isExtendedBolus && entry.extendedUnits > 0.0) {
+                                        Text(
+                                            text = "Bolo prolungato (${entry.deliveryModeUsed.labelIt}): Imm. ${formatIobUnits(item.immediateRemainingUnits)} • Prol. ${formatIobUnits(item.extendedRemainingUnits)} (${entry.secondPartStatus.labelIt})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Surface(
@@ -388,7 +425,7 @@ fun ActiveInsulinScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Il calcolo considera solo i boli pasto e le correzioni rapide registrate (la basale lenta è esclusa). È una stima orientativa basata sulla curva di decadimento dell'insulina rapida.",
+                            text = "Il calcolo separa parte immediata e prolungata senza doppi conteggi (in modalità penna la 2ª parte entra solo quando confermata come Fatta; in microinfusore entra gradualmente lungo la durata scelta). Basale esclusa.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }

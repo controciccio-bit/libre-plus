@@ -21,14 +21,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Snooze
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,19 +51,28 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BolusCalculator
+import com.example.data.BolusDeliveryMode
+import com.example.data.DiaryCsvExporter
 import com.example.data.DoseCategory
 import com.example.data.MealLogEntity
+import com.example.data.SecondPartAction
+import com.example.data.SecondPartOutcomeHelper
+import com.example.data.SecondPartStatus
 import com.example.ui.GlucoUiState
 import com.example.ui.components.MealLogEditorDialog
+import com.example.ui.components.QuickTwoHourGlucoseDialog
 import com.example.ui.theme.LocalGlucoseColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiaryScreen(
     uiState: GlucoUiState,
+    deepLinkGlucose2hCloudId: String? = null,
+    onConsumeDeepLinkGlucose2h: () -> Unit = {},
     onAddManualLog: (
         title: String,
         carbsGrams: Int,
@@ -77,8 +90,11 @@ fun DiaryScreen(
         category: DoseCategory,
         glucoseRaw: String,
         note: String,
-        timestampMillis: Long
+        timestampMillis: Long,
+        postMealGlucose2hRaw: String
     ) -> Unit,
+    onSecondPartAction: (MealLogEntity, SecondPartAction) -> Unit,
+    onRecordGlucose2h: (MealLogEntity, String) -> Unit,
     onDeleteLog: (MealLogEntity) -> Unit,
     onClearAll: () -> Unit,
     onExportCsv: (String) -> Unit,
@@ -87,10 +103,18 @@ fun DiaryScreen(
     val semantic = LocalGlucoseColors.current
     val logs = uiState.mealLogs
     val dateFormatter = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+    val timeFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     var showManualDialog by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<MealLogEntity?>(null) }
+    var glucose2hTargetEntry by remember { mutableStateOf<MealLogEntity?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    val deepLinkedEntry = remember(deepLinkGlucose2hCloudId, logs) {
+        if (!deepLinkGlucose2hCloudId.isNullOrBlank()) {
+            logs.firstOrNull { it.cloudId == deepLinkGlucose2hCloudId }
+        } else null
+    }
 
     val startOfToday = remember {
         Calendar.getInstance().apply {
@@ -100,9 +124,7 @@ fun DiaryScreen(
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
     }
-    val todayLogs = remember(logs, startOfToday) {
-        logs.filter { it.timestampMillis >= startOfToday }
-    }
+    val todayLogs = remember(logs, startOfToday) { logs.filter { it.timestampMillis >= startOfToday } }
     val todayCarbs = remember(todayLogs) { todayLogs.sumOf { it.estimatedCarbsGrams } }
     val todayUnits = remember(todayLogs) { todayLogs.sumOf { it.insulinUnits } }
 
@@ -111,9 +133,7 @@ fun DiaryScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxSize(),
+            modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -139,27 +159,20 @@ fun DiaryScreen(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
-                                    onClick = { onExportCsv(buildDiaryCsv(logs)) },
+                                    onClick = { onExportCsv(DiaryCsvExporter.buildCsv(logs)) },
                                     enabled = logs.isNotEmpty(),
                                     modifier = Modifier.testTag("export_diary_csv_btn")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Esporta")
+                                    Text("Esporta CSV")
                                 }
                                 if (logs.isNotEmpty()) {
                                     IconButton(
                                         onClick = { showClearConfirm = true },
                                         modifier = Modifier.testTag("clear_diary_btn")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.DeleteOutline,
-                                            contentDescription = "Svuota diario"
-                                        )
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Svuota diario")
                                     }
                                 }
                             }
@@ -169,34 +182,16 @@ fun DiaryScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            SummaryStatBox(
-                                label = "Carboidrati oggi",
-                                value = "$todayCarbs g",
-                                modifier = Modifier.weight(1f)
-                            )
-                            SummaryStatBox(
-                                label = "Insulina oggi",
-                                value = String.format(Locale.US, "%.1f U", todayUnits),
-                                modifier = Modifier.weight(1f)
-                            )
-                            SummaryStatBox(
-                                label = "Pasti / Voci",
-                                value = "${todayLogs.size}",
-                                modifier = Modifier.weight(1f)
-                            )
+                            SummaryStatBox("Carboidrati oggi", "$todayCarbs g", Modifier.weight(1f))
+                            SummaryStatBox("Insulina oggi", String.format(Locale.US, "%.1f U", todayUnits), Modifier.weight(1f))
+                            SummaryStatBox("Pasti / Voci", "${todayLogs.size}", Modifier.weight(1f))
                         }
 
                         Button(
                             onClick = { showManualDialog = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_manual_log_btn")
+                            modifier = Modifier.fillMaxWidth().testTag("open_manual_log_btn")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Aggiungi Voce Manuale")
                         }
@@ -212,9 +207,7 @@ fun DiaryScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
@@ -224,10 +217,7 @@ fun DiaryScreen(
                                 modifier = Modifier.size(40.dp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Diario ancora vuoto",
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                            Text("Diario ancora vuoto", style = MaterialTheme.typography.titleMedium)
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = "Analizza un pasto nella scheda Analizza o aggiungi una dose manuale.",
@@ -243,108 +233,222 @@ fun DiaryScreen(
                         onClick = { editingEntry = entry },
                         shape = MaterialTheme.shapes.medium,
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("diary_entry_card_${entry.id}")
+                        modifier = Modifier.fillMaxWidth().testTag("diary_entry_card_${entry.id}")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text(
-                                        text = entry.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (entry.usedCamera) {
-                                        Icon(
-                                            imageVector = Icons.Filled.CameraAlt,
-                                            contentDescription = "Analizzato con fotocamera",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
                                         )
-                                    }
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (entry.estimatedCarbsGrams > 0) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = semantic.inRangeContainer
-                                        ) {
-                                            Text(
-                                                text = "${entry.estimatedCarbsGrams} g CHO",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = semantic.inRange,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        if (entry.usedCamera) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CameraAlt,
+                                                contentDescription = "Analizzato con fotocamera",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
                                             )
                                         }
                                     }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer
+
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text(
-                                            text = "${String.format(Locale.US, "%.1f U", entry.insulinUnits)} • ${entry.category.shortLabel}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
+                                        if (entry.estimatedCarbsGrams > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = semantic.inRangeContainer
+                                            ) {
+                                                val rangeSuffix = if (entry.carbsUncertaintyMinGrams != null && entry.carbsUncertaintyMaxGrams != null) {
+                                                    " (${entry.carbsUncertaintyMinGrams}–${entry.carbsUncertaintyMaxGrams})"
+                                                } else ""
+                                                Text(
+                                                    text = "${entry.estimatedCarbsGrams} g CHO$rangeSuffix",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = semantic.inRange,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "${BolusCalculator.formatUnits(entry.insulinUnits)} • ${entry.category.shortLabel}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        if (entry.isPendingSecondPart()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = semantic.highContainer
+                                            ) {
+                                                Text(
+                                                    text = "in attesa seconda parte",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = semantic.high,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        entry.postMealGlucose2hMgDl?.let { post2h ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "2h: ${BolusCalculator.formatGlucose(post2h, uiState.settings.glucoseUnit)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                }
 
-                                val meta = buildString {
-                                    append(dateFormatter.format(Date(entry.timestampMillis)))
-                                    entry.glucoseMgDl?.let {
-                                        append(" • ")
-                                        append(BolusCalculator.formatGlucose(it, uiState.settings.glucoseUnit))
+                                    val meta = buildString {
+                                        append(dateFormatter.format(Date(entry.timestampMillis)))
+                                        entry.glucoseMgDl?.let {
+                                            append(" • ")
+                                            append(BolusCalculator.formatGlucose(it, uiState.settings.glucoseUnit))
+                                        }
+                                        if (entry.note.isNotBlank()) {
+                                            append(" • ")
+                                            append(entry.note)
+                                        }
                                     }
-                                    if (entry.note.isNotBlank()) {
-                                        append(" • ")
-                                        append(entry.note)
-                                    }
-                                }
-                                Text(
-                                    text = meta,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            Row {
-                                IconButton(
-                                    onClick = { editingEntry = entry },
-                                    modifier = Modifier.testTag("edit_log_${entry.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Edit,
-                                        contentDescription = "Modifica voce",
-                                        tint = MaterialTheme.colorScheme.primary
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onDeleteLog(entry) },
-                                    modifier = Modifier.testTag("delete_log_${entry.id}")
+
+                                Row {
+                                    IconButton(
+                                        onClick = { editingEntry = entry },
+                                        modifier = Modifier.testTag("edit_log_${entry.id}")
+                                    ) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "Modifica voce", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteLog(entry) },
+                                        modifier = Modifier.testTag("delete_log_${entry.id}")
+                                    ) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Elimina voce", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+
+                            // Extended bolus details & pen-mode action controls
+                            if (entry.isExtendedBolus && entry.extendedUnits > 0.0) {
+                                val scheduledStr = entry.secondPartScheduledAtMillis?.let {
+                                    timeFormatter.format(Date(it))
+                                } ?: "N/D"
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "Elimina voce",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Bolo prolungato (${entry.deliveryModeUsed.labelIt}): ${entry.immediatePercent}% subito (${BolusCalculator.formatUnits(entry.effectiveImmediateUnits())}) + ${BolusCalculator.formatUnits(entry.effectiveExtendedUnits())} in ${entry.extendedDurationHours}h • 2ª parte alle $scheduledStr",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        val statusText = when {
+                                            entry.deliveryModeUsed == BolusDeliveryMode.PUMP -> "Stato: programmato su microinfusore"
+                                            else -> {
+                                                val actionTime = entry.secondPartActionAtMillis?.let {
+                                                    " alle ${timeFormatter.format(Date(it))}"
+                                                }.orEmpty()
+                                                "Esito 2ª parte: ${entry.secondPartStatus.labelIt}$actionTime"
+                                            }
+                                        }
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        val history = SecondPartOutcomeHelper.parseHistoryLines(entry.secondPartLog)
+                                        if (history.isNotEmpty()) {
+                                            Text(
+                                                text = "Storico: ${history.joinToString(" • ")}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        if (entry.isPendingSecondPart()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                FilledTonalButton(
+                                                    onClick = { onSecondPartAction(entry, SecondPartAction.MARK_DONE) },
+                                                    modifier = Modifier.testTag("second_part_done_${entry.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Fatto")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onSecondPartAction(entry, SecondPartAction.SNOOZE_15M) },
+                                                    modifier = Modifier.testTag("second_part_snooze_${entry.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Snooze, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Rimanda 15m")
+                                                }
+                                                TextButton(
+                                                    onClick = { onSecondPartAction(entry, SecondPartAction.SKIP) },
+                                                    modifier = Modifier.testTag("second_part_skip_${entry.id}")
+                                                ) {
+                                                    Text("Salta")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Quick action to log 2h post-meal glucose on meal boluses
+                            if (entry.category == DoseCategory.MEAL_BOLUS) {
+                                TextButton(
+                                    onClick = { glucose2hTargetEntry = entry },
+                                    modifier = Modifier.testTag("log_glucose_2h_btn_${entry.id}")
+                                ) {
+                                    Icon(Icons.Filled.MonitorHeart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (entry.postMealGlucose2hMgDl == null) "Registra glicemia a 2 ore"
+                                        else "Aggiorna glicemia 2h (${BolusCalculator.formatGlucose(entry.postMealGlucose2hMgDl, uiState.settings.glucoseUnit)})"
                                     )
                                 }
                             }
@@ -359,7 +463,7 @@ fun DiaryScreen(
         MealLogEditorDialog(
             glucoseUnit = uiState.settings.glucoseUnit,
             onDismiss = { showManualDialog = false },
-            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis ->
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, _ ->
                 onAddManualLog(title, carbs, units, cat, glucose, note, timestampMillis)
                 showManualDialog = false
             }
@@ -371,9 +475,27 @@ fun DiaryScreen(
             glucoseUnit = uiState.settings.glucoseUnit,
             initialEntry = entry,
             onDismiss = { editingEntry = null },
-            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis ->
-                onUpdateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis)
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2h ->
+                onUpdateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis, post2h)
                 editingEntry = null
+            }
+        )
+    }
+
+    val active2hEntry = glucose2hTargetEntry ?: deepLinkedEntry
+    active2hEntry?.let { entry ->
+        QuickTwoHourGlucoseDialog(
+            mealTitle = entry.title,
+            glucoseUnit = uiState.settings.glucoseUnit,
+            initialValueMgDl = entry.postMealGlucose2hMgDl,
+            onConfirm = { rawGlucose ->
+                onRecordGlucose2h(entry, rawGlucose)
+                glucose2hTargetEntry = null
+                onConsumeDeepLinkGlucose2h()
+            },
+            onDismiss = {
+                glucose2hTargetEntry = null
+                onConsumeDeepLinkGlucose2h()
             }
         )
     }
@@ -384,61 +506,29 @@ fun DiaryScreen(
             title = { Text("Svuotare tutto il diario?") },
             text = { Text("Tutti i pasti e le dosi salvate nel tuo account cloud verranno eliminati.") },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearConfirm = false
-                        onClearAll()
-                    }
-                ) {
-                    Text("Elimina Tutto")
-                }
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearAll()
+                }) { Text("Elimina Tutto") }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
-                    Text("Annulla")
-                }
+                TextButton(onClick = { showClearConfirm = false }) { Text("Annulla") }
             }
         )
     }
 }
 
 @Composable
-private fun SummaryStatBox(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
+private fun SummaryStatBox(label: String, value: String, modifier: Modifier = Modifier) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-private fun buildDiaryCsv(logs: List<MealLogEntity>): String {
-    val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
-    return buildString {
-        appendLine("data_ora,pasto,categoria,carboidrati_g,insulina_u,glicemia_mgdl,nota")
-        logs.forEach { log ->
-            val cleanTitle = log.title.replace(",", " ")
-            val cleanNote = log.note.replace(",", " ")
-            appendLine(
-                "${isoFmt.format(Date(log.timestampMillis))},$cleanTitle,${log.category.shortLabel},${log.estimatedCarbsGrams},${log.insulinUnits},${log.glucoseMgDl ?: ""},$cleanNote"
-            )
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
     }
 }

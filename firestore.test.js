@@ -367,3 +367,117 @@ test("Cross-user isolation: Alice cannot read or write Bob's logs or settings", 
       .get()
   );
 });
+
+test("Extended bolus meal log, second-part outcomes, 2h glucose, and pump/safety presets rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+  const logRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("meal_logs")
+    .doc("ext_log_1");
+
+  await assertSucceeds(
+    logRef.set({
+      userId: ALICE_UID,
+      title: "Pizza margherita",
+      recognizedItemsSummary: "Pizza (90g)",
+      estimatedCarbsGrams: 90,
+      insulinUnits: 9.0,
+      category: "MEAL_BOLUS",
+      glucoseMgDl: 120,
+      usedCamera: true,
+      note: "Serata pizza",
+      timestampMillis: Date.now() - 3600000,
+      isExtendedBolus: true,
+      immediatePercent: 50,
+      immediateUnits: 4.5,
+      extendedUnits: 4.5,
+      extendedDurationHours: 3,
+      secondPartScheduledAtMillis: Date.now() + 7200000,
+      secondPartStatus: "PENDING",
+      secondPartLog: "",
+      deliveryModeUsed: "PEN",
+      carbsUncertaintyMinGrams: 76,
+      carbsUncertaintyMaxGrams: 104,
+      twoHourReminderScheduled: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid second-part outcome + 2h post-meal glucose update
+  await assertSucceeds(
+    logRef.update({
+      secondPartStatus: "DONE",
+      secondPartActionAtMillis: Date.now() - 2000,
+      secondPartLog: "Fatto alle 22:30",
+      postMealGlucose2hMgDl: 148,
+      postMealGlucose2hAtMillis: Date.now() - 1500,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid extendedDurationHours > 3 rejected
+  await assertFails(
+    logRef.update({
+      extendedDurationHours: 5,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid secondPartStatus rejected
+  await assertFails(
+    logRef.update({
+      secondPartStatus: "INVALID_STATE",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Settings with pump mode, high dose threshold, 2h reminder & custom presets
+  const settingsRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("settings")
+    .doc("therapy");
+  await assertSucceeds(
+    settingsRef.set({
+      userId: ALICE_UID,
+      glucoseUnit: "MG_DL",
+      carbRatioGramsPerUnit: 10.0,
+      correctionFactorMgDlPerUnit: 45.0,
+      targetGlucoseMgDl: 110,
+      roundingStep: "HALF",
+      insulinDurationHours: 5,
+      useInsulinPump: true,
+      highDoseConfirmationThresholdUnits: 12.0,
+      enableTwoHourGlucoseReminder: true,
+      extendedBolusPresets: [
+        {
+          id: "custom_burger",
+          label: "Burger",
+          immediatePercent: 55,
+          durationHours: 3,
+        },
+      ],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Out-of-bounds preset duration rejected
+  await assertFails(
+    settingsRef.update({
+      extendedBolusPresets: [
+        {
+          id: "bad_preset",
+          label: "Bad",
+          immediatePercent: 60,
+          durationHours: 6,
+        },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+

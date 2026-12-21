@@ -73,24 +73,65 @@ data class FirestoreMealLog(
     val usedCamera: Boolean = false,
     val note: String = "",
     val timestampMillis: Long = 0L,
+    // Optional extended bolus & follow-up fields for full backward compatibility
+    val isExtendedBolus: Boolean = false,
+    val immediatePercent: Long? = null,
+    val immediateUnits: Double? = null,
+    val extendedUnits: Double? = null,
+    val extendedDurationHours: Long? = null,
+    val secondPartScheduledAtMillis: Long? = null,
+    val secondPartStatus: String? = null,
+    val secondPartActionAtMillis: Long? = null,
+    val secondPartLog: String? = null,
+    val deliveryModeUsed: String? = null,
+    val postMealGlucose2hMgDl: Long? = null,
+    val postMealGlucose2hAtMillis: Long? = null,
+    val carbsUncertaintyMinGrams: Long? = null,
+    val carbsUncertaintyMaxGrams: Long? = null,
+    val twoHourReminderScheduled: Boolean? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun toMealLogEntity(): MealLogEntity {
         val parsedCategory = DoseCategory.entries.firstOrNull { it.name == category }
             ?: DoseCategory.MEAL_BOLUS
+        val parsedStatus = secondPartStatus?.let { raw ->
+            SecondPartStatus.entries.firstOrNull { it.name == raw }
+        } ?: if (isExtendedBolus) SecondPartStatus.PENDING else SecondPartStatus.NOT_APPLICABLE
+        val parsedMode = deliveryModeUsed?.let { raw ->
+            BolusDeliveryMode.entries.firstOrNull { it.name == raw }
+        } ?: BolusDeliveryMode.PEN
+        val safeInsulin = insulinUnits.coerceIn(0.0, 200.0)
+        val safeImmUnits = immediateUnits?.coerceIn(0.0, 200.0) ?: if (isExtendedBolus) safeInsulin else 0.0
+        val safeExtUnits = extendedUnits?.coerceIn(0.0, 200.0) ?: 0.0
+
         return MealLogEntity(
             id = stableNumericId(id),
             title = title.ifBlank { parsedCategory.labelIt },
             recognizedItemsSummary = recognizedItemsSummary,
             estimatedCarbsGrams = estimatedCarbsGrams.toInt().coerceIn(0, 1000),
-            insulinUnits = insulinUnits.coerceIn(0.0, 200.0),
+            insulinUnits = safeInsulin,
             category = parsedCategory,
             glucoseMgDl = glucoseMgDl?.toInt()?.takeIf { it in 20..600 },
             usedCamera = usedCamera,
             note = note,
             timestampMillis = timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            cloudId = id
+            cloudId = id,
+            isExtendedBolus = isExtendedBolus,
+            immediatePercent = (immediatePercent?.toInt() ?: 100).coerceIn(0, 100),
+            immediateUnits = safeImmUnits,
+            extendedUnits = safeExtUnits,
+            extendedDurationHours = (extendedDurationHours?.toInt() ?: 0).coerceIn(0, 3),
+            secondPartScheduledAtMillis = secondPartScheduledAtMillis?.takeIf { it > 0L },
+            secondPartStatus = parsedStatus,
+            secondPartActionAtMillis = secondPartActionAtMillis?.takeIf { it > 0L },
+            secondPartLog = secondPartLog.orEmpty().take(500),
+            deliveryModeUsed = parsedMode,
+            postMealGlucose2hMgDl = postMealGlucose2hMgDl?.toInt()?.takeIf { it in 20..600 },
+            postMealGlucose2hAtMillis = postMealGlucose2hAtMillis?.takeIf { it > 0L },
+            carbsUncertaintyMinGrams = carbsUncertaintyMinGrams?.toInt()?.takeIf { it in 0..1000 },
+            carbsUncertaintyMaxGrams = carbsUncertaintyMaxGrams?.toInt()?.takeIf { it in 0..1500 },
+            twoHourReminderScheduled = twoHourReminderScheduled ?: false
         )
     }
 
@@ -137,6 +178,27 @@ data class FirestoreCarbRatioSchedule(
 
 @Keep
 @IgnoreExtraProperties
+data class FirestoreExtendedBolusPreset(
+    val id: String = "",
+    val label: String = "",
+    val immediatePercent: Long = 60L,
+    val durationHours: Long = 2L
+) {
+    fun toDomain(): ExtendedBolusPreset? {
+        val cleanLabel = label.trim().take(40)
+        if (cleanLabel.isEmpty()) return null
+        return ExtendedBolusPreset(
+            id = id.trim().ifBlank { "custom_${cleanLabel.lowercase().hashCode()}" }.take(64),
+            label = cleanLabel,
+            immediatePercent = immediatePercent.toInt().coerceIn(0, 100),
+            durationHours = durationHours.toInt().coerceIn(1, 3),
+            isBuiltIn = false
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
 data class FirestoreTherapySettings(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -147,6 +209,11 @@ data class FirestoreTherapySettings(
     val roundingStep: String = PenRoundingStep.HALF.name,
     val insulinDurationHours: Long = 5L,
     val carbRatioSchedules: List<FirestoreCarbRatioSchedule> = emptyList(),
+    // Optional personal safety, pump mode & extended bolus presets fields
+    val useInsulinPump: Boolean? = null,
+    val highDoseConfirmationThresholdUnits: Double? = null,
+    val enableTwoHourGlucoseReminder: Boolean? = null,
+    val extendedBolusPresets: List<FirestoreExtendedBolusPreset> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -160,6 +227,9 @@ data class FirestoreTherapySettings(
             .mapNotNull { it.toDomain() }
             .take(CarbRatioSchedule.MAX_SCHEDULES)
             .sortedBy { it.startMinutes }
+        val cleanPresets = extendedBolusPresets
+            .mapNotNull { it.toDomain() }
+            .take(ExtendedBolusPresets.MAX_CUSTOM_PRESETS)
         return TherapySettings(
             glucoseUnit = unit,
             carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
@@ -167,7 +237,13 @@ data class FirestoreTherapySettings(
             targetGlucoseMgDl = targetGlucoseMgDl.toInt().coerceIn(70, 200),
             roundingStep = step,
             insulinDurationHours = insulinDurationHours.toInt().coerceIn(3, 6),
-            carbRatioSchedules = cleanSchedules
+            carbRatioSchedules = cleanSchedules,
+            useInsulinPump = useInsulinPump ?: defaults.useInsulinPump,
+            highDoseConfirmationThresholdUnits = (highDoseConfirmationThresholdUnits
+                ?: defaults.highDoseConfirmationThresholdUnits).coerceIn(1.0, 100.0),
+            enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
+                ?: defaults.enableTwoHourGlucoseReminder,
+            extendedBolusPresets = cleanPresets
         )
     }
 }

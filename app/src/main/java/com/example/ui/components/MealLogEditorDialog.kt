@@ -65,15 +65,14 @@ fun MealLogEditorDialog(
         category: DoseCategory,
         glucoseRaw: String,
         note: String,
-        timestampMillis: Long
+        timestampMillis: Long,
+        postMealGlucose2hRaw: String
     ) -> Unit
 ) {
     val isEditing = initialEntry != null
     val initialCal = remember(initialEntry) {
         Calendar.getInstance().apply {
-            if (initialEntry != null) {
-                timeInMillis = initialEntry.timestampMillis
-            }
+            if (initialEntry != null) timeInMillis = initialEntry.timestampMillis
         }
     }
     val todayUtcMidnight = remember {
@@ -90,68 +89,54 @@ fun MealLogEditorDialog(
             }
         }.orEmpty()
     }
+    val initialPost2hText = remember(initialEntry, glucoseUnit) {
+        initialEntry?.postMealGlucose2hMgDl?.let { mgDl ->
+            when (glucoseUnit) {
+                GlucoseUnit.MG_DL -> mgDl.toString()
+                GlucoseUnit.MMOL_L -> String.format(Locale.US, "%.1f", BolusCalculator.mgDlToMmol(mgDl))
+            }
+        }.orEmpty()
+    }
     val initialUnitsText = remember(initialEntry) {
         if (initialEntry != null && initialEntry.insulinUnits > 0.0) {
-            if (initialEntry.insulinUnits % 1.0 == 0.0) {
-                initialEntry.insulinUnits.toInt().toString()
-            } else {
-                String.format(Locale.US, "%.1f", initialEntry.insulinUnits)
-            }
-        } else {
-            ""
-        }
+            if (initialEntry.insulinUnits % 1.0 == 0.0) initialEntry.insulinUnits.toInt().toString()
+            else String.format(Locale.US, "%.1f", initialEntry.insulinUnits)
+        } else ""
     }
     val initialCarbsText = remember(initialEntry) {
         if (initialEntry != null && initialEntry.estimatedCarbsGrams > 0) {
             initialEntry.estimatedCarbsGrams.toString()
-        } else {
-            ""
-        }
+        } else ""
     }
 
     var title by remember(initialEntry) { mutableStateOf(initialEntry?.title.orEmpty()) }
-    var category by remember(initialEntry) {
-        mutableStateOf(initialEntry?.category ?: DoseCategory.MEAL_BOLUS)
-    }
+    var category by remember(initialEntry) { mutableStateOf(initialEntry?.category ?: DoseCategory.MEAL_BOLUS) }
     var carbsText by remember(initialEntry) { mutableStateOf(initialCarbsText) }
     var unitsText by remember(initialEntry) { mutableStateOf(initialUnitsText) }
     var glucoseText by remember(initialEntry) { mutableStateOf(initialGlucoseText) }
+    var post2hText by remember(initialEntry) { mutableStateOf(initialPost2hText) }
     var noteText by remember(initialEntry) { mutableStateOf(initialEntry?.note.orEmpty()) }
 
-    var selectedDateUtcMillis by remember(initialEntry) {
-        mutableLongStateOf(initialDateUtcMidnight)
-    }
-    var selectedHour by remember(initialEntry) {
-        mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY))
-    }
-    var selectedMinute by remember(initialEntry) {
-        mutableIntStateOf(initialCal.get(Calendar.MINUTE))
-    }
+    var selectedDateUtcMillis by remember(initialEntry) { mutableLongStateOf(initialDateUtcMidnight) }
+    var selectedHour by remember(initialEntry) { mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY)) }
+    var selectedMinute by remember(initialEntry) { mutableIntStateOf(initialCal.get(Calendar.MINUTE)) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
     val mergedTimestampMillis = remember(selectedDateUtcMillis, selectedHour, selectedMinute) {
-        DiaryTimestampHelper.mergeUtcDateAndLocalTime(
-            utcDateMillis = selectedDateUtcMillis,
-            hourOfDay = selectedHour,
-            minute = selectedMinute
-        )
+        DiaryTimestampHelper.mergeUtcDateAndLocalTime(selectedDateUtcMillis, selectedHour, selectedMinute)
     }
     val isFutureTimestamp = mergedTimestampMillis > System.currentTimeMillis() + 60_000L
 
     val dateFormatter = remember { SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()) }
-    val formattedDate = remember(mergedTimestampMillis) {
-        dateFormatter.format(Date(mergedTimestampMillis))
-    }
+    val formattedDate = remember(mergedTimestampMillis) { dateFormatter.format(Date(mergedTimestampMillis)) }
     val formattedTime = remember(selectedHour, selectedMinute) {
         String.format(Locale.getDefault(), "%02d:%02d", selectedHour, selectedMinute)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(if (isEditing) "Modifica annotazione" else "Nuova annotazione")
-        },
+        title = { Text(if (isEditing) "Modifica annotazione" else "Nuova annotazione") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -174,9 +159,7 @@ fun MealLogEditorDialog(
                     onValueChange = { title = it },
                     label = { Text("Titolo (es. Cena, Basale sera)") },
                     singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("manual_log_title_input")
+                    modifier = Modifier.fillMaxWidth().testTag("manual_log_title_input")
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -185,9 +168,7 @@ fun MealLogEditorDialog(
                         label = { Text("CHO (g)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("manual_log_carbs_input")
+                        modifier = Modifier.weight(1f).testTag("manual_log_carbs_input")
                     )
                     OutlinedTextField(
                         value = unitsText,
@@ -195,29 +176,35 @@ fun MealLogEditorDialog(
                         label = { Text("Insulina (U)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("manual_log_units_input")
+                        modifier = Modifier.weight(1f).testTag("manual_log_units_input")
                     )
                 }
-                OutlinedTextField(
-                    value = glucoseText,
-                    onValueChange = { glucoseText = it },
-                    label = { Text("Glicemia (${glucoseUnit.unitLabel}, opz.)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("manual_log_glucose_input")
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = glucoseText,
+                        onValueChange = { glucoseText = it },
+                        label = { Text("Glicemia (${glucoseUnit.unitLabel})") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("manual_log_glucose_input")
+                    )
+                    if (isEditing) {
+                        OutlinedTextField(
+                            value = post2hText,
+                            onValueChange = { post2hText = it },
+                            label = { Text("Glicemia 2h") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("manual_log_glucose_2h_input")
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = noteText,
                     onValueChange = { noteText = it },
                     label = { Text("Nota (opz.)") },
                     singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("manual_log_note_input")
+                    modifier = Modifier.fillMaxWidth().testTag("manual_log_note_input")
                 )
 
                 Text(
@@ -231,29 +218,17 @@ fun MealLogEditorDialog(
                 ) {
                     OutlinedButton(
                         onClick = { showDatePicker = true },
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .testTag("manual_log_date_btn")
+                        modifier = Modifier.weight(1.15f).testTag("manual_log_date_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.CalendarToday,
-                            contentDescription = "Seleziona data",
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Filled.CalendarToday, contentDescription = "Seleziona data", modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(formattedDate, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { showTimePicker = true },
-                        modifier = Modifier
-                            .weight(0.85f)
-                            .testTag("manual_log_time_btn")
+                        modifier = Modifier.weight(0.85f).testTag("manual_log_time_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Schedule,
-                            contentDescription = "Seleziona ora",
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Filled.Schedule, contentDescription = "Seleziona ora", modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(formattedTime, maxLines = 1)
                     }
@@ -273,15 +248,7 @@ fun MealLogEditorDialog(
                 onClick = {
                     val carbs = carbsText.toIntOrNull() ?: 0
                     val units = unitsText.replace(',', '.').toDoubleOrNull() ?: 0.0
-                    onConfirm(
-                        title,
-                        carbs,
-                        units,
-                        category,
-                        glucoseText,
-                        noteText,
-                        mergedTimestampMillis
-                    )
+                    onConfirm(title, carbs, units, category, glucoseText, noteText, mergedTimestampMillis, post2hText)
                 },
                 modifier = Modifier.testTag("manual_log_save_btn")
             ) {
@@ -289,9 +256,7 @@ fun MealLogEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Annulla")
-            }
+            TextButton(onClick = onDismiss) { Text("Annulla") }
         }
     )
 
@@ -299,31 +264,19 @@ fun MealLogEditorDialog(
         val datePickerState = rememberDatePickerState(
             initialSelectedDateMillis = selectedDateUtcMillis,
             selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                    return utcTimeMillis <= todayUtcMidnight
-                }
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= todayUtcMidnight
             }
         )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { selectedDateUtcMillis = it }
-                        showDatePicker = false
-                    }
-                ) {
-                    Text("OK")
-                }
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { selectedDateUtcMillis = it }
+                    showDatePicker = false
+                }) { Text("OK") }
             },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text("Annulla")
-                }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("Annulla") } }
+        ) { DatePicker(state = datePickerState) }
     }
 
     if (showTimePicker) {
@@ -335,25 +288,15 @@ fun MealLogEditorDialog(
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
             title = { Text("Seleziona orario") },
-            text = {
-                TimePicker(state = timePickerState)
-            },
+            text = { TimePicker(state = timePickerState) },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        selectedHour = timePickerState.hour
-                        selectedMinute = timePickerState.minute
-                        showTimePicker = false
-                    }
-                ) {
-                    Text("OK")
-                }
+                TextButton(onClick = {
+                    selectedHour = timePickerState.hour
+                    selectedMinute = timePickerState.minute
+                    showTimePicker = false
+                }) { Text("OK") }
             },
-            dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) {
-                    Text("Annulla")
-                }
-            }
+            dismissButton = { TextButton(onClick = { showTimePicker = false }) { Text("Annulla") } }
         )
     }
 }

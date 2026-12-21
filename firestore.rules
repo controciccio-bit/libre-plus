@@ -46,6 +46,21 @@ service cloud.firestore {
              data.note.size() <= 500 &&
              data.timestampMillis is int &&
              data.timestampMillis > 0 &&
+             (!('isExtendedBolus' in data) || data.isExtendedBolus is bool) &&
+             (!('immediatePercent' in data) || (data.immediatePercent is int && data.immediatePercent >= 0 && data.immediatePercent <= 100)) &&
+             (!('immediateUnits' in data) || (data.immediateUnits is number && data.immediateUnits >= 0 && data.immediateUnits <= 200)) &&
+             (!('extendedUnits' in data) || (data.extendedUnits is number && data.extendedUnits >= 0 && data.extendedUnits <= 200)) &&
+             (!('extendedDurationHours' in data) || (data.extendedDurationHours is int && data.extendedDurationHours >= 0 && data.extendedDurationHours <= 3)) &&
+             (!('secondPartScheduledAtMillis' in data) || (data.secondPartScheduledAtMillis is int && data.secondPartScheduledAtMillis > 0)) &&
+             (!('secondPartStatus' in data) || data.secondPartStatus in ['NOT_APPLICABLE', 'PENDING', 'DONE', 'SNOOZED', 'SKIPPED']) &&
+             (!('secondPartActionAtMillis' in data) || (data.secondPartActionAtMillis is int && data.secondPartActionAtMillis > 0)) &&
+             (!('secondPartLog' in data) || (data.secondPartLog is string && data.secondPartLog.size() <= 500)) &&
+             (!('deliveryModeUsed' in data) || data.deliveryModeUsed in ['PEN', 'PUMP']) &&
+             (!('postMealGlucose2hMgDl' in data) || (data.postMealGlucose2hMgDl is int && data.postMealGlucose2hMgDl >= 20 && data.postMealGlucose2hMgDl <= 600)) &&
+             (!('postMealGlucose2hAtMillis' in data) || (data.postMealGlucose2hAtMillis is int && data.postMealGlucose2hAtMillis > 0)) &&
+             (!('carbsUncertaintyMinGrams' in data) || (data.carbsUncertaintyMinGrams is int && data.carbsUncertaintyMinGrams >= 0 && data.carbsUncertaintyMinGrams <= 1000)) &&
+             (!('carbsUncertaintyMaxGrams' in data) || (data.carbsUncertaintyMaxGrams is int && data.carbsUncertaintyMaxGrams >= 0 && data.carbsUncertaintyMaxGrams <= 1500)) &&
+             (!('twoHourReminderScheduled' in data) || data.twoHourReminderScheduled is bool) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -84,6 +99,16 @@ service cloud.firestore {
              ));
     }
 
+    function isValidExtendedBolusPreset(item) {
+      return item is map &&
+             item.keys().hasAll(['id', 'label', 'immediatePercent', 'durationHours']) &&
+             item.keys().hasOnly(['id', 'label', 'immediatePercent', 'durationHours']) &&
+             item.id is string && item.id.size() >= 1 && item.id.size() <= 64 &&
+             item.label is string && item.label.size() >= 1 && item.label.size() <= 40 &&
+             item.immediatePercent is int && item.immediatePercent >= 0 && item.immediatePercent <= 100 &&
+             item.durationHours is int && item.durationHours >= 1 && item.durationHours <= 3;
+    }
+
     function isValidTherapySettings(data, userId) {
       return data.userId is string &&
              data.userId == userId &&
@@ -106,6 +131,19 @@ service cloud.firestore {
                data.carbRatioSchedules.size() <= 12 &&
                (data.carbRatioSchedules.size() == 0 || isValidCarbRatioSchedule(data.carbRatioSchedules[0])) &&
                (data.carbRatioSchedules.size() <= 1 || isValidCarbRatioSchedule(data.carbRatioSchedules[data.carbRatioSchedules.size() - 1]))
+             )) &&
+             (!('useInsulinPump' in data) || data.useInsulinPump is bool) &&
+             (!('highDoseConfirmationThresholdUnits' in data) || (
+               data.highDoseConfirmationThresholdUnits is number &&
+               data.highDoseConfirmationThresholdUnits >= 1 &&
+               data.highDoseConfirmationThresholdUnits <= 100
+             )) &&
+             (!('enableTwoHourGlucoseReminder' in data) || data.enableTwoHourGlucoseReminder is bool) &&
+             (!('extendedBolusPresets' in data) || (
+               data.extendedBolusPresets is list &&
+               data.extendedBolusPresets.size() <= 12 &&
+               (data.extendedBolusPresets.size() == 0 || isValidExtendedBolusPreset(data.extendedBolusPresets[0])) &&
+               (data.extendedBolusPresets.size() <= 1 || isValidExtendedBolusPreset(data.extendedBolusPresets[data.extendedBolusPresets.size() - 1]))
              )) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -143,6 +181,21 @@ service cloud.firestore {
                          'usedCamera',
                          'note',
                          'timestampMillis',
+                         'isExtendedBolus',
+                         'immediatePercent',
+                         'immediateUnits',
+                         'extendedUnits',
+                         'extendedDurationHours',
+                         'secondPartScheduledAtMillis',
+                         'secondPartStatus',
+                         'secondPartActionAtMillis',
+                         'secondPartLog',
+                         'deliveryModeUsed',
+                         'postMealGlucose2hMgDl',
+                         'postMealGlucose2hAtMillis',
+                         'carbsUncertaintyMinGrams',
+                         'carbsUncertaintyMaxGrams',
+                         'twoHourReminderScheduled',
                          'createdAt',
                          'updatedAt'
                        ]) &&
@@ -162,6 +215,21 @@ service cloud.firestore {
                          'glucoseMgDl',
                          'note',
                          'timestampMillis',
+                         'isExtendedBolus',
+                         'immediatePercent',
+                         'immediateUnits',
+                         'extendedUnits',
+                         'extendedDurationHours',
+                         'secondPartScheduledAtMillis',
+                         'secondPartStatus',
+                         'secondPartActionAtMillis',
+                         'secondPartLog',
+                         'deliveryModeUsed',
+                         'postMealGlucose2hMgDl',
+                         'postMealGlucose2hAtMillis',
+                         'carbsUncertaintyMinGrams',
+                         'carbsUncertaintyMaxGrams',
+                         'twoHourReminderScheduled',
                          'updatedAt'
                        ]);
 
@@ -194,6 +262,10 @@ service cloud.firestore {
                          'roundingStep',
                          'insulinDurationHours',
                          'carbRatioSchedules',
+                         'useInsulinPump',
+                         'highDoseConfirmationThresholdUnits',
+                         'enableTwoHourGlucoseReminder',
+                         'extendedBolusPresets',
                          'createdAt',
                          'updatedAt'
                        ]) &&
@@ -212,6 +284,10 @@ service cloud.firestore {
                          'roundingStep',
                          'insulinDurationHours',
                          'carbRatioSchedules',
+                         'useInsulinPump',
+                         'highDoseConfirmationThresholdUnits',
+                         'enableTwoHourGlucoseReminder',
+                         'extendedBolusPresets',
                          'updatedAt'
                        ]);
 

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -49,15 +51,30 @@ fun MealGlycemicCurveCard(
     speedLabel: String,
     glucoseUnit: GlucoseUnit,
     usedDefaultBaseline: Boolean,
+    comparisonExtendedPoints: List<PredictedGlucosePoint>? = null,
+    comparisonSinglePoints: List<PredictedGlucosePoint>? = null,
     modifier: Modifier = Modifier
 ) {
-    if (points.size < 2) return
+    val isComparisonMode = comparisonExtendedPoints != null &&
+        comparisonExtendedPoints.size >= 2 &&
+        comparisonSinglePoints != null &&
+        comparisonSinglePoints.size >= 2
+
+    val primarySeries = remember(points, comparisonExtendedPoints, isComparisonMode) {
+        if (isComparisonMode) comparisonExtendedPoints!!.sortedBy { it.minutesAfterMeal }
+        else points.sortedBy { it.minutesAfterMeal }
+    }
+    if (primarySeries.size < 2) return
+
+    val singleSeries = remember(comparisonSinglePoints, isComparisonMode) {
+        if (isComparisonMode) comparisonSinglePoints!!.sortedBy { it.minutesAfterMeal }
+        else null
+    }
 
     val semantic = LocalGlucoseColors.current
-    val sorted = remember(points) { points.sortedBy { it.minutesAfterMeal } }
-    val startPoint = sorted.first()
-    val peakPoint = remember(sorted) { sorted.maxBy { it.predictedGlucoseMgDl } }
-    val deltaMgDl = (peakPoint.predictedGlucoseMgDl - startPoint.predictedGlucoseMgDl).coerceAtLeast(0)
+    val startPoint = primarySeries.first()
+    val peakPoint = remember(primarySeries) { primarySeries.maxBy { it.predictedGlucoseMgDl } }
+    val deltaMgDl = peakPoint.predictedGlucoseMgDl - startPoint.predictedGlucoseMgDl
 
     val normalizedSpeed = speedLabel.lowercase(Locale.ROOT)
     val (accentColor, badgeContainer) = when {
@@ -65,13 +82,17 @@ fun MealGlycemicCurveCard(
         "lento" in normalizedSpeed -> semantic.info to MaterialTheme.colorScheme.secondaryContainer
         else -> semantic.inRange to semantic.inRangeContainer
     }
+    val extendedColor = MaterialTheme.colorScheme.primary
+    val singleBolusColor = semantic.high
 
-    val minValMgDl = remember(sorted) {
-        min(70, sorted.minOf { it.predictedGlucoseMgDl } - 10)
+    val allValues = remember(primarySeries, singleSeries) {
+        buildList {
+            primarySeries.forEach { add(it.predictedGlucoseMgDl) }
+            singleSeries?.forEach { add(it.predictedGlucoseMgDl) }
+        }
     }
-    val maxValMgDl = remember(sorted) {
-        max(190, sorted.maxOf { it.predictedGlucoseMgDl } + 20)
-    }
+    val minValMgDl = remember(allValues) { min(65, (allValues.minOrNull() ?: 70) - 10) }
+    val maxValMgDl = remember(allValues) { max(190, (allValues.maxOrNull() ?: 180) + 20) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -93,12 +114,12 @@ fun MealGlycemicCurveCard(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ShowChart,
                         contentDescription = null,
-                        tint = accentColor,
+                        tint = if (isComparisonMode) extendedColor else accentColor,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Andamento Glicemico Stimato",
+                        text = if (isComparisonMode) "Confronto Curva (3 ore)" else "Andamento Glicemico Stimato",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -118,31 +139,49 @@ fun MealGlycemicCurveCard(
                 }
             }
 
-            val peakTimeText = formatMinutesOffset(peakPoint.minutesAfterMeal)
-            val deltaText = when (glucoseUnit) {
-                GlucoseUnit.MG_DL -> "+$deltaMgDl mg/dL"
-                GlucoseUnit.MMOL_L -> String.format(
-                    Locale.US,
-                    "+%.1f mmol/L",
-                    deltaMgDl / 18.0182
+            if (isComparisonMode && singleSeries != null) {
+                val extPeak = primarySeries.maxBy { it.predictedGlucoseMgDl }
+                val sngMin = singleSeries.minBy { it.predictedGlucoseMgDl }
+                Text(
+                    text = "Prolungato picco ~${BolusCalculator.formatGlucose(extPeak.predictedGlucoseMgDl, glucoseUnit)} • Bolo unico min ~${BolusCalculator.formatGlucose(sngMin.predictedGlucoseMgDl, glucoseUnit)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LegendDot(color = extendedColor, label = "Bolo prolungato")
+                    LegendDot(color = singleBolusColor, label = "Bolo unico (tratteggiato)")
+                }
+            } else {
+                val peakTimeText = formatMinutesOffset(peakPoint.minutesAfterMeal)
+                val deltaSign = if (deltaMgDl >= 0) "+" else ""
+                val deltaText = when (glucoseUnit) {
+                    GlucoseUnit.MG_DL -> "$deltaSign$deltaMgDl mg/dL"
+                    GlucoseUnit.MMOL_L -> String.format(
+                        Locale.US,
+                        "$deltaSign%.1f mmol/L",
+                        deltaMgDl / 18.0182
+                    )
+                }
+                Text(
+                    text = "Picco stimato ~${BolusCalculator.formatGlucose(peakPoint.predictedGlucoseMgDl, glucoseUnit)} ($deltaText) verso $peakTimeText",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            Text(
-                text = "Picco stimato ~${BolusCalculator.formatGlucose(peakPoint.predictedGlucoseMgDl, glucoseUnit)} ($deltaText) verso $peakTimeText",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(132.dp),
+                    .height(136.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
                     modifier = Modifier
-                        .height(120.dp)
+                        .height(124.dp)
                         .padding(end = 6.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End
@@ -167,8 +206,9 @@ fun MealGlycemicCurveCard(
                 val targetBandColor = semantic.inRange.copy(alpha = 0.10f)
                 val gridLineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                 val pointInnerColor = MaterialTheme.colorScheme.surface
+                val mainColor = if (isComparisonMode) extendedColor else accentColor
 
-                Box(modifier = Modifier.weight(1f).height(120.dp)) {
+                Box(modifier = Modifier.weight(1f).height(124.dp)) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val width = size.width
                         val height = size.height
@@ -177,8 +217,8 @@ fun MealGlycemicCurveCard(
                         val plotW = (width - padH * 2).coerceAtLeast(1f)
                         val plotH = (height - padV * 2).coerceAtLeast(1f)
 
-                        val minMinute = sorted.first().minutesAfterMeal.toFloat()
-                        val maxMinute = sorted.last().minutesAfterMeal.coerceAtLeast(180).toFloat()
+                        val minMinute = primarySeries.first().minutesAfterMeal.toFloat()
+                        val maxMinute = primarySeries.last().minutesAfterMeal.coerceAtLeast(180).toFloat()
                         val minuteSpan = (maxMinute - minMinute).coerceAtLeast(1f)
                         val valueSpan = (maxValMgDl - minValMgDl).coerceAtLeast(20).toFloat()
 
@@ -188,7 +228,6 @@ fun MealGlycemicCurveCard(
                         fun yFor(mgDl: Int): Float =
                             padV + plotH - ((mgDl - minValMgDl) / valueSpan) * plotH
 
-                        // Safe range band (70..180 mg/dL)
                         val bandTop = yFor(180).coerceIn(padV, padV + plotH)
                         val bandBottom = yFor(70).coerceIn(padV, padV + plotH)
                         if (bandBottom > bandTop) {
@@ -199,7 +238,6 @@ fun MealGlycemicCurveCard(
                             )
                         }
 
-                        // Dashed horizontal reference lines at 180 and 70
                         val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
                         listOf(180, 70).forEach { level ->
                             val y = yFor(level)
@@ -214,19 +252,28 @@ fun MealGlycemicCurveCard(
                             }
                         }
 
-                        val offsets = sorted.map {
-                            Offset(xFor(it.minutesAfterMeal), yFor(it.predictedGlucoseMgDl))
+                        // Optional single-bolus dashed comparison line
+                        if (singleSeries != null) {
+                            val singleOffsets = singleSeries.map {
+                                Offset(xFor(it.minutesAfterMeal), yFor(it.predictedGlucoseMgDl))
+                            }
+                            val singlePath = buildSmoothPath(singleOffsets)
+                            drawPath(
+                                path = singlePath,
+                                color = singleBolusColor,
+                                style = Stroke(
+                                    width = 2.4.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                )
+                            )
                         }
 
-                        val linePath = Path().apply {
-                            moveTo(offsets.first().x, offsets.first().y)
-                            for (i in 0 until offsets.lastIndex) {
-                                val p0 = offsets[i]
-                                val p1 = offsets[i + 1]
-                                val ctrlX = (p0.x + p1.x) / 2f
-                                cubicTo(ctrlX, p0.y, ctrlX, p1.y, p1.x, p1.y)
-                            }
+                        val offsets = primarySeries.map {
+                            Offset(xFor(it.minutesAfterMeal), yFor(it.predictedGlucoseMgDl))
                         }
+                        val linePath = buildSmoothPath(offsets)
 
                         val fillPath = Path().apply {
                             addPath(linePath)
@@ -238,10 +285,7 @@ fun MealGlycemicCurveCard(
                         drawPath(
                             path = fillPath,
                             brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = 0.34f),
-                                    Color.Transparent
-                                ),
+                                colors = listOf(mainColor.copy(alpha = 0.28f), Color.Transparent),
                                 startY = padV,
                                 endY = padV + plotH
                             )
@@ -249,7 +293,7 @@ fun MealGlycemicCurveCard(
 
                         drawPath(
                             path = linePath,
-                            color = accentColor,
+                            color = mainColor,
                             style = Stroke(
                                 width = 3.dp.toPx(),
                                 cap = StrokeCap.Round,
@@ -257,21 +301,12 @@ fun MealGlycemicCurveCard(
                             )
                         )
 
-                        // Highlight start, peak, and end points
                         val peakOffset = Offset(
                             xFor(peakPoint.minutesAfterMeal),
                             yFor(peakPoint.predictedGlucoseMgDl)
                         )
-                        drawCircle(
-                            color = accentColor,
-                            radius = 5.dp.toPx(),
-                            center = peakOffset
-                        )
-                        drawCircle(
-                            color = pointInnerColor,
-                            radius = 2.2.dp.toPx(),
-                            center = peakOffset
-                        )
+                        drawCircle(color = mainColor, radius = 5.dp.toPx(), center = peakOffset)
+                        drawCircle(color = pointInnerColor, radius = 2.2.dp.toPx(), center = peakOffset)
                     }
                 }
             }
@@ -291,10 +326,10 @@ fun MealGlycemicCurveCard(
                 }
             }
 
-            val baselineHint = if (usedDefaultBaseline) {
-                "Partenza orientativa dal target (inserisci la glicemia attuale per adattarla). Stima senza effetto del bolo."
-            } else {
-                "Proiezione educativa su indice glicemico, fibre e grassi del piatto (senza effetto del bolo)."
+            val baselineHint = when {
+                isComparisonMode -> "Confronto orientativo a 3 ore tra bolo unico e bolo prolungato (inclusa la modalità attiva)."
+                usedDefaultBaseline -> "Partenza orientativa dal target (inserisci la glicemia attuale per adattarla). Stima senza effetto del bolo."
+                else -> "Proiezione educativa su indice glicemico, fibre e grassi del piatto (senza effetto del bolo)."
             }
             Text(
                 text = baselineHint,
@@ -302,6 +337,33 @@ fun MealGlycemicCurveCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .background(color = color, shape = CircleShape)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+private fun buildSmoothPath(offsets: List<Offset>): Path = Path().apply {
+    moveTo(offsets.first().x, offsets.first().y)
+    for (i in 0 until offsets.lastIndex) {
+        val p0 = offsets[i]
+        val p1 = offsets[i + 1]
+        val ctrlX = (p0.x + p1.x) / 2f
+        cubicTo(ctrlX, p0.y, ctrlX, p1.y, p1.x, p1.y)
     }
 }
 

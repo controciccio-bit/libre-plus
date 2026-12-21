@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Tune
@@ -44,10 +45,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,9 +70,17 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.MealAnalysisUiState
 import com.example.data.BolusCalculator
-import com.example.data.DoseCategory
+import com.example.data.BolusDeliveryMode
+import com.example.data.ExtendedBolusCalculator
+import com.example.data.ExtendedBolusSplit
+import com.example.data.GlycemicCurveEstimator
+import com.example.data.MealHistoryMatcher
 import com.example.ui.GlucoUiState
+import com.example.ui.components.ExtendedBolusSection
+import com.example.ui.components.GlucoseSafetyAlertBanner
+import com.example.ui.components.HighDoseConfirmationDialog
 import com.example.ui.components.MealGlycemicCurveCard
+import com.example.ui.components.SimilarMealsHistoryCard
 import com.example.ui.theme.LocalGlucoseColors
 import java.util.Locale
 
@@ -90,15 +101,20 @@ fun ScannerScreen(
     onPickPhotoClick: () -> Unit,
     onClearPhoto: () -> Unit,
     onAnalyzeMeal: (description: String, glucoseRaw: String, extraNote: String) -> Unit,
-    onSaveMealLog: (
+    onSaveAnalyzedMealLog: (
         title: String,
         recognizedItemsSummary: String,
-        carbsGrams: Int,
-        insulinUnits: Double,
-        category: DoseCategory,
+        estimatedCarbsGrams: Int,
+        approvedUnits: Double,
         glucoseRaw: String,
-        note: String
+        note: String,
+        extendedSplit: ExtendedBolusSplit?,
+        carbsUncertaintyMin: Int?,
+        carbsUncertaintyMax: Int?,
+        scheduleTwoHourReminder: Boolean
     ) -> Unit,
+    onSaveCustomPreset: (label: String, immediatePercent: Int, durationHours: Int) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
     onOpenParametersTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -326,6 +342,38 @@ fun ScannerScreen(
                             )
                         }
 
+                        val parsedInputGlucoseMgDl = remember(glucoseInput, settings.glucoseUnit) {
+                            BolusCalculator.parseGlucoseInputToMgDl(glucoseInput, settings.glucoseUnit)
+                        }
+                        val activeTargetForBanner = remember(settings) {
+                            settings.resolveTargetGlucoseForTimestamp()
+                        }
+                        if (parsedInputGlucoseMgDl != null &&
+                            (BolusCalculator.isHypoglycemia(parsedInputGlucoseMgDl) ||
+                                parsedInputGlucoseMgDl < activeTargetForBanner)
+                        ) {
+                            GlucoseSafetyAlertBanner(
+                                currentGlucoseMgDl = parsedInputGlucoseMgDl,
+                                targetGlucoseMgDl = activeTargetForBanner,
+                                glucoseUnit = settings.glucoseUnit
+                            )
+                        }
+
+                        val inputSimilarMeals = remember(foodDescription, uiState.mealLogs) {
+                            if (foodDescription.trim().length >= 3) {
+                                MealHistoryMatcher.findSimilarMealsWithPostGlucose(
+                                    queryText = foodDescription,
+                                    logs = uiState.mealLogs
+                                )
+                            } else emptyList()
+                        }
+                        if (inputSimilarMeals.isNotEmpty() && uiState.analysisState !is MealAnalysisUiState.Success) {
+                            SimilarMealsHistoryCard(
+                                items = inputSimilarMeals,
+                                glucoseUnit = settings.glucoseUnit
+                            )
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -426,6 +474,105 @@ fun ScannerScreen(
                         var editableUnits by remember(result) {
                             mutableStateOf(String.format(Locale.US, "%.1f", result.suggestedUnits))
                         }
+                        var extendedEnabled by remember(result) { mutableStateOf(false) }
+                        var immediatePercent by remember(result) { mutableIntStateOf(60) }
+                        var extendedDurationHours by remember(result) { mutableIntStateOf(2) }
+                        var scheduleTwoHourReminder by remember(result, settings.enableTwoHourGlucoseReminder) {
+                            mutableStateOf(settings.enableTwoHourGlucoseReminder)
+                        }
+                        var showHighDoseConfirm by remember { mutableStateOf(false) }
+
+                        val rawApprovedUnits = (editableUnits.replace(',', '.')
+                            .toDoubleOrNull() ?: result.suggestedUnits).coerceAtLeast(0.0)
+                        val approvedUnits = remember(rawApprovedUnits, settings.roundingStep) {
+                            BolusCalculator.roundDose(rawApprovedUnits, settings.roundingStep)
+                        }
+                        val splitStartMillis = remember(result) { System.currentTimeMillis() }
+                        val extendedSplit = remember(
+                            approvedUnits,
+                            immediatePercent,
+                            settings.roundingStep,
+                            extendedDurationHours,
+                            splitStartMillis
+                        ) {
+                            ExtendedBolusCalculator.splitDose(
+                                totalUnits = approvedUnits,
+                                immediatePercent = immediatePercent,
+                                step = settings.roundingStep,
+                                durationHours = extendedDurationHours,
+                                startTimeMillis = splitStartMillis
+                            )
+                        }
+
+                        val activeTargetMgDl = remember(settings) {
+                            settings.resolveTargetGlucoseForTimestamp()
+                        }
+                        val activeIsfMgDl = remember(settings) {
+                            settings.resolveCorrectionFactorForTimestamp()
+                        }
+                        val currentGlucoseMgDl = remember(glucoseInput, settings.glucoseUnit) {
+                            BolusCalculator.parseGlucoseInputToMgDl(glucoseInput, settings.glucoseUnit)
+                        }
+                        val resultSimilarMeals = remember(result, uiState.mealLogs) {
+                            val query = buildString {
+                                append(result.mealTitle)
+                                result.recognizedFoods.forEach {
+                                    append(' ')
+                                    append(it.name)
+                                }
+                            }
+                            MealHistoryMatcher.findSimilarMealsWithPostGlucose(
+                                queryText = query,
+                                logs = uiState.mealLogs
+                            )
+                        }
+                        val curveComparison = remember(
+                            result.predictedCurvePoints,
+                            extendedEnabled,
+                            extendedSplit,
+                            activeIsfMgDl,
+                            settings.insulinDurationHours,
+                            settings.activeDeliveryMode
+                        ) {
+                            if (extendedEnabled && extendedSplit.extendedUnits > 0.0) {
+                                GlycemicCurveEstimator.buildComparisonCurves(
+                                    baseCurveNoBolus = result.predictedCurvePoints,
+                                    split = extendedSplit,
+                                    isfMgDlPerUnit = activeIsfMgDl,
+                                    insulinDurationHours = settings.insulinDurationHours,
+                                    deliveryMode = settings.activeDeliveryMode
+                                )
+                            } else null
+                        }
+
+                        val executeSave: () -> Unit = {
+                            val summary = result.recognizedFoods.joinToString(", ") {
+                                "${it.name} (${it.carbsGrams}g)"
+                            }
+                            val splitToSave = if (extendedEnabled && extendedSplit.extendedUnits > 0.0) {
+                                extendedSplit
+                            } else null
+                            val needsNotificationPermission = scheduleTwoHourReminder ||
+                                (splitToSave != null && settings.activeDeliveryMode == BolusDeliveryMode.PEN)
+                            if (needsNotificationPermission) {
+                                onRequestNotificationPermission()
+                            }
+                            onSaveAnalyzedMealLog(
+                                result.mealTitle,
+                                summary,
+                                result.totalCarbsGrams,
+                                splitToSave?.approvedTotalUnits ?: approvedUnits,
+                                glucoseInput,
+                                extraNote.ifBlank { foodDescription },
+                                splitToSave,
+                                result.carbsUncertainty.minGrams,
+                                result.carbsUncertainty.maxGrams,
+                                scheduleTwoHourReminder
+                            )
+                            foodDescription = ""
+                            glucoseInput = ""
+                            extraNote = ""
+                        }
 
                         Card(
                             shape = MaterialTheme.shapes.extraLarge,
@@ -472,6 +619,17 @@ fun ScannerScreen(
                                     }
                                 }
 
+                                if (currentGlucoseMgDl != null &&
+                                    (BolusCalculator.isHypoglycemia(currentGlucoseMgDl) ||
+                                        currentGlucoseMgDl < activeTargetMgDl)
+                                ) {
+                                    GlucoseSafetyAlertBanner(
+                                        currentGlucoseMgDl = currentGlucoseMgDl,
+                                        targetGlucoseMgDl = activeTargetMgDl,
+                                        glucoseUnit = settings.glucoseUnit
+                                    )
+                                }
+
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
@@ -494,9 +652,11 @@ fun ScannerScreen(
                                                 color = semantic.inRange
                                             )
                                             Text(
-                                                text = "CHO stimati",
+                                                text = "Intervallo: ${result.carbsUncertainty.formatIt()}",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.testTag("carbs_uncertainty_text")
                                             )
                                         }
                                     }
@@ -532,6 +692,26 @@ fun ScannerScreen(
                                     }
                                 }
 
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Incertezza stima CHO: ${result.carbsUncertainty.formatIt()} — verifica la porzione reale prima di approvare la dose.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+
+                                if (resultSimilarMeals.isNotEmpty()) {
+                                    SimilarMealsHistoryCard(
+                                        items = resultSimilarMeals,
+                                        glucoseUnit = settings.glucoseUnit
+                                    )
+                                }
+
                                 if (result.recognizedFoods.isNotEmpty()) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
@@ -564,7 +744,9 @@ fun ScannerScreen(
                                     points = result.predictedCurvePoints,
                                     speedLabel = result.glycemicSpeedLabel,
                                     glucoseUnit = settings.glucoseUnit,
-                                    usedDefaultBaseline = result.usedDefaultBaseline
+                                    usedDefaultBaseline = result.usedDefaultBaseline,
+                                    comparisonExtendedPoints = curveComparison?.extendedBolusCurve,
+                                    comparisonSinglePoints = curveComparison?.singleBolusCurve
                                 )
 
                                 HorizontalDivider()
@@ -609,62 +791,129 @@ fun ScannerScreen(
                                     }
                                 }
 
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                OutlinedTextField(
+                                    value = editableUnits,
+                                    onValueChange = { editableUnits = it },
+                                    label = { Text("Dose totale approvata (U, step ${settings.roundingStep.labelIt})") },
+                                    supportingText = {
+                                        Text("Arrotondata allo step penna: ${BolusCalculator.formatUnits(approvedUnits)}")
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("editable_log_units_input")
+                                )
+
+                                ExtendedBolusSection(
+                                    enabled = extendedEnabled,
+                                    onEnabledChange = { extendedEnabled = it },
+                                    immediatePercent = immediatePercent,
+                                    onImmediatePercentChange = { immediatePercent = it },
+                                    durationHours = extendedDurationHours,
+                                    onDurationHoursChange = { extendedDurationHours = it },
+                                    split = extendedSplit,
+                                    roundingStep = settings.roundingStep,
+                                    deliveryMode = settings.activeDeliveryMode,
+                                    allPresets = settings.allExtendedBolusPresets(),
+                                    onSaveCustomPreset = onSaveCustomPreset
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    OutlinedTextField(
-                                        value = editableUnits,
-                                        onValueChange = { editableUnits = it },
-                                        label = { Text("Unità reali (U)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    Row(
                                         modifier = Modifier
-                                            .weight(0.9f)
-                                            .testTag("editable_log_units_input")
-                                    )
-
-                                    Button(
-                                        onClick = {
-                                            val finalUnits = editableUnits.replace(',', '.')
-                                                .toDoubleOrNull() ?: result.suggestedUnits
-                                            val summary = result.recognizedFoods.joinToString(", ") {
-                                                "${it.name} (${it.carbsGrams}g)"
-                                            }
-                                            onSaveMealLog(
-                                                result.mealTitle,
-                                                summary,
-                                                result.totalCarbsGrams,
-                                                finalUnits,
-                                                DoseCategory.MEAL_BOLUS,
-                                                glucoseInput,
-                                                extraNote.ifBlank { foodDescription }
-                                            )
-                                            foodDescription = ""
-                                            glucoseInput = ""
-                                            extraNote = ""
-                                        },
-                                        modifier = Modifier
-                                            .weight(1.3f)
-                                            .testTag("save_meal_log_btn")
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Notifications,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column {
+                                                Text(
+                                                    text = "Promemoria glicemia a 2 ore",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "Avviso facoltativo per salvare il valore nella stessa voce",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = scheduleTwoHourReminder,
+                                            onCheckedChange = { scheduleTwoHourReminder = it },
+                                            modifier = Modifier.testTag("reminder_2h_result_switch")
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Salva nel Diario")
                                     }
                                 }
 
+                                Button(
+                                    onClick = {
+                                        if (approvedUnits > settings.highDoseConfirmationThresholdUnits) {
+                                            showHighDoseConfirm = true
+                                        } else {
+                                            executeSave()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("save_meal_log_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (extendedEnabled && extendedSplit.extendedUnits > 0.0) {
+                                            "Salva bolo (${BolusCalculator.formatUnits(extendedSplit.immediateUnits)} + ${
+                                                BolusCalculator.formatUnits(extendedSplit.extendedUnits)
+                                            })"
+                                        } else {
+                                            "Salva nel Diario (${BolusCalculator.formatUnits(approvedUnits)})"
+                                        }
+                                    )
+                                }
+
                                 Text(
-                                    text = "Stima orientativa AI: verifica sempre con il tuo schema terapeutico o diabetologo prima della somministrazione.",
+                                    text = "Stima orientativa personale: verifica sempre carboidrati, insulina attiva e schema terapeutico prima della somministrazione.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+
+                        if (showHighDoseConfirm) {
+                            HighDoseConfirmationDialog(
+                                doseUnits = approvedUnits,
+                                thresholdUnits = settings.highDoseConfirmationThresholdUnits,
+                                mealTitle = result.mealTitle,
+                                isExtended = extendedEnabled && extendedSplit.extendedUnits > 0.0,
+                                immediateUnits = extendedSplit.immediateUnits,
+                                extendedUnits = extendedSplit.extendedUnits,
+                                onConfirm = {
+                                    showHighDoseConfirm = false
+                                    executeSave()
+                                },
+                                onDismiss = { showHighDoseConfirm = false }
+                            )
                         }
                     }
                 }

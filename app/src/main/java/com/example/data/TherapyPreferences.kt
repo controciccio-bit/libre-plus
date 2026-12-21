@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -24,6 +25,10 @@ class TherapyPreferences(private val context: Context) {
         val ROUNDING_STEP = stringPreferencesKey("rounding_step")
         val INSULIN_DURATION_HOURS = intPreferencesKey("insulin_duration_hours")
         val CARB_RATIO_SCHEDULES = stringPreferencesKey("carb_ratio_schedules_json")
+        val USE_INSULIN_PUMP = booleanPreferencesKey("use_insulin_pump")
+        val HIGH_DOSE_THRESHOLD = doublePreferencesKey("high_dose_confirmation_threshold_u")
+        val ENABLE_2H_REMINDER = booleanPreferencesKey("enable_two_hour_glucose_reminder")
+        val EXTENDED_BOLUS_PRESETS = stringPreferencesKey("extended_bolus_presets_json")
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -35,6 +40,7 @@ class TherapyPreferences(private val context: Context) {
             PenRoundingStep.valueOf(prefs[Keys.ROUNDING_STEP] ?: defaults.roundingStep.name)
         }.getOrDefault(defaults.roundingStep)
         val schedules = decodeSchedulesJson(prefs[Keys.CARB_RATIO_SCHEDULES])
+        val presets = decodePresetsJson(prefs[Keys.EXTENDED_BOLUS_PRESETS])
         TherapySettings(
             glucoseUnit = unit,
             carbRatioGramsPerUnit = prefs[Keys.CARB_RATIO] ?: defaults.carbRatioGramsPerUnit,
@@ -42,18 +48,32 @@ class TherapyPreferences(private val context: Context) {
             targetGlucoseMgDl = prefs[Keys.TARGET_GLUCOSE] ?: defaults.targetGlucoseMgDl,
             roundingStep = step,
             insulinDurationHours = (prefs[Keys.INSULIN_DURATION_HOURS] ?: defaults.insulinDurationHours).coerceIn(3, 6),
-            carbRatioSchedules = schedules
+            carbRatioSchedules = schedules,
+            useInsulinPump = prefs[Keys.USE_INSULIN_PUMP] ?: defaults.useInsulinPump,
+            highDoseConfirmationThresholdUnits = (prefs[Keys.HIGH_DOSE_THRESHOLD]
+                ?: defaults.highDoseConfirmationThresholdUnits).coerceIn(1.0, 100.0),
+            enableTwoHourGlucoseReminder = prefs[Keys.ENABLE_2H_REMINDER]
+                ?: defaults.enableTwoHourGlucoseReminder,
+            extendedBolusPresets = presets
         )
     }
 
     suspend fun getCurrentSettings(): TherapySettings = settingsFlow.first()
 
-    suspend fun setGlucoseUnit(unit: GlucoseUnit) {
-        context.therapyDataStore.edit { it[Keys.GLUCOSE_UNIT] = unit.name }
-    }
-
-    suspend fun setRoundingStep(step: PenRoundingStep) {
-        context.therapyDataStore.edit { it[Keys.ROUNDING_STEP] = step.name }
+    suspend fun saveFullSettings(settings: TherapySettings) {
+        context.therapyDataStore.edit {
+            it[Keys.CARB_RATIO] = settings.carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
+            it[Keys.CORRECTION_FACTOR] = settings.correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0)
+            it[Keys.TARGET_GLUCOSE] = settings.targetGlucoseMgDl.coerceIn(70, 200)
+            it[Keys.ROUNDING_STEP] = settings.roundingStep.name
+            it[Keys.GLUCOSE_UNIT] = settings.glucoseUnit.name
+            it[Keys.INSULIN_DURATION_HOURS] = settings.insulinDurationHours.coerceIn(3, 6)
+            it[Keys.CARB_RATIO_SCHEDULES] = encodeSchedulesJson(settings.carbRatioSchedules)
+            it[Keys.USE_INSULIN_PUMP] = settings.useInsulinPump
+            it[Keys.HIGH_DOSE_THRESHOLD] = settings.highDoseConfirmationThresholdUnits.coerceIn(1.0, 100.0)
+            it[Keys.ENABLE_2H_REMINDER] = settings.enableTwoHourGlucoseReminder
+            it[Keys.EXTENDED_BOLUS_PRESETS] = encodePresetsJson(settings.extendedBolusPresets)
+        }
     }
 
     suspend fun saveParameters(
@@ -62,7 +82,11 @@ class TherapyPreferences(private val context: Context) {
         targetGlucoseMgDl: Int,
         roundingStep: PenRoundingStep,
         glucoseUnit: GlucoseUnit,
-        carbRatioSchedules: List<CarbRatioSchedule> = emptyList()
+        carbRatioSchedules: List<CarbRatioSchedule> = emptyList(),
+        useInsulinPump: Boolean? = null,
+        highDoseConfirmationThresholdUnits: Double? = null,
+        enableTwoHourGlucoseReminder: Boolean? = null,
+        extendedBolusPresets: List<ExtendedBolusPreset>? = null
     ) {
         context.therapyDataStore.edit {
             it[Keys.CARB_RATIO] = carbRatioGramsPerUnit.coerceIn(1.0, 100.0)
@@ -71,12 +95,36 @@ class TherapyPreferences(private val context: Context) {
             it[Keys.ROUNDING_STEP] = roundingStep.name
             it[Keys.GLUCOSE_UNIT] = glucoseUnit.name
             it[Keys.CARB_RATIO_SCHEDULES] = encodeSchedulesJson(carbRatioSchedules)
+            useInsulinPump?.let { flag -> it[Keys.USE_INSULIN_PUMP] = flag }
+            highDoseConfirmationThresholdUnits?.let { t ->
+                it[Keys.HIGH_DOSE_THRESHOLD] = t.coerceIn(1.0, 100.0)
+            }
+            enableTwoHourGlucoseReminder?.let { flag -> it[Keys.ENABLE_2H_REMINDER] = flag }
+            extendedBolusPresets?.let { list -> it[Keys.EXTENDED_BOLUS_PRESETS] = encodePresetsJson(list) }
         }
     }
 
     suspend fun setInsulinDurationHours(hours: Int) {
         context.therapyDataStore.edit {
             it[Keys.INSULIN_DURATION_HOURS] = hours.coerceIn(3, 6)
+        }
+    }
+
+    suspend fun saveExtendedBolusPresets(presets: List<ExtendedBolusPreset>) {
+        context.therapyDataStore.edit {
+            it[Keys.EXTENDED_BOLUS_PRESETS] = encodePresetsJson(presets)
+        }
+    }
+
+    suspend fun saveSafetyAndModePreferences(
+        useInsulinPump: Boolean,
+        highDoseThresholdUnits: Double,
+        enableTwoHourGlucoseReminder: Boolean
+    ) {
+        context.therapyDataStore.edit {
+            it[Keys.USE_INSULIN_PUMP] = useInsulinPump
+            it[Keys.HIGH_DOSE_THRESHOLD] = highDoseThresholdUnits.coerceIn(1.0, 100.0)
+            it[Keys.ENABLE_2H_REMINDER] = enableTwoHourGlucoseReminder
         }
     }
 
@@ -131,14 +179,10 @@ class TherapyPreferences(private val context: Context) {
                 }
                 val isf = if (obj.has("correctionFactorMgDlPerUnit") && !obj.isNull("correctionFactorMgDlPerUnit")) {
                     obj.optDouble("correctionFactorMgDlPerUnit", -1.0).takeIf { it in 5.0..250.0 }
-                } else {
-                    null
-                }
+                } else null
                 val target = if (obj.has("targetGlucoseMgDl") && !obj.isNull("targetGlucoseMgDl")) {
                     obj.optInt("targetGlucoseMgDl", -1).takeIf { it in 70..200 }
-                } else {
-                    null
-                }
+                } else null
                 CarbRatioSchedule(
                     id = obj.optString("id").trim().ifBlank { "${start}_${end}" }.take(64),
                     label = label,
@@ -149,6 +193,43 @@ class TherapyPreferences(private val context: Context) {
                     targetGlucoseMgDl = target
                 )
             }.take(CarbRatioSchedule.MAX_SCHEDULES).sortedBy { it.startMinutes }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodePresetsJson(presets: List<ExtendedBolusPreset>): String {
+        val arr = JSONArray()
+        presets
+            .filter { !it.isBuiltIn && it.label.isNotBlank() }
+            .take(ExtendedBolusPresets.MAX_CUSTOM_PRESETS)
+            .forEach { preset ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", preset.id.trim().ifBlank { "custom_${preset.label.hashCode()}" }.take(64))
+                        put("label", preset.label.trim().take(40))
+                        put("immediatePercent", preset.immediatePercent.coerceIn(0, 100))
+                        put("durationHours", preset.durationHours.coerceIn(1, 3))
+                    }
+                )
+            }
+        return arr.toString()
+    }
+
+    private fun decodePresetsJson(raw: String?): List<ExtendedBolusPreset> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val label = obj.optString("label").trim().take(40)
+                if (label.isEmpty()) return@mapNotNull null
+                ExtendedBolusPreset(
+                    id = obj.optString("id").trim().ifBlank { "custom_$idx" }.take(64),
+                    label = label,
+                    immediatePercent = obj.optInt("immediatePercent", 60).coerceIn(0, 100),
+                    durationHours = obj.optInt("durationHours", 2).coerceIn(1, 3),
+                    isBuiltIn = false
+                )
+            }.take(ExtendedBolusPresets.MAX_CUSTOM_PRESETS)
         }.getOrDefault(emptyList())
     }
 }

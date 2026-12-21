@@ -101,15 +101,7 @@ class GlucoPulseRepository(
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                         )?.toTherapySettings()
                         if (cloud != null) {
-                            preferences.saveParameters(
-                                carbRatioGramsPerUnit = cloud.carbRatioGramsPerUnit,
-                                correctionFactorMgDlPerUnit = cloud.correctionFactorMgDlPerUnit,
-                                targetGlucoseMgDl = cloud.targetGlucoseMgDl,
-                                roundingStep = cloud.roundingStep,
-                                glucoseUnit = cloud.glucoseUnit,
-                                carbRatioSchedules = cloud.carbRatioSchedules
-                            )
-                            preferences.setInsulinDurationHours(cloud.insulinDurationHours)
+                            preferences.saveFullSettings(cloud)
                             cloud
                         } else {
                             fallbackLocal
@@ -144,18 +136,7 @@ class GlucoPulseRepository(
                 if (local.cloudId.isBlank()) {
                     val docRef = mealLogsCollection(uid).document()
                     currentPath = docRef.path
-                    val payload = buildCreateMealLogPayload(
-                        userId = uid,
-                        title = local.title,
-                        recognizedItemsSummary = local.recognizedItemsSummary,
-                        estimatedCarbsGrams = local.estimatedCarbsGrams,
-                        insulinUnits = local.insulinUnits,
-                        category = local.category,
-                        glucoseMgDl = local.glucoseMgDl,
-                        usedCamera = local.usedCamera,
-                        note = local.note,
-                        timestampMillis = local.timestampMillis
-                    )
+                    val payload = buildCreateMealLogPayload(uid, local)
                     docRef.set(payload).await()
                     migratedCount++
                 }
@@ -180,6 +161,23 @@ class GlucoPulseRepository(
         }
     }
 
+    suspend fun saveMealLog(entry: MealLogEntity): Result<String> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs"
+        return try {
+            val uid = requireUserId()
+            val docRef = mealLogsCollection(uid).document()
+            docPath = docRef.path
+            val payload = buildCreateMealLogPayload(uid, entry)
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveMealLog(
         title: String,
         recognizedItemsSummary: String,
@@ -190,31 +188,35 @@ class GlucoPulseRepository(
         usedCamera: Boolean,
         note: String,
         timestampMillis: Long = System.currentTimeMillis()
-    ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs"
+    ): Result<String> = saveMealLog(
+        MealLogEntity(
+            title = title,
+            recognizedItemsSummary = recognizedItemsSummary,
+            estimatedCarbsGrams = estimatedCarbsGrams,
+            insulinUnits = insulinUnits,
+            category = category,
+            glucoseMgDl = glucoseMgDl,
+            usedCamera = usedCamera,
+            note = note,
+            timestampMillis = timestampMillis
+        )
+    )
+
+    suspend fun getMealLogByCloudId(userId: String, cloudId: String): MealLogEntity? {
+        if (userId.isBlank() || cloudId.isBlank()) return null
+        val path = "users/$userId/meal_logs/$cloudId"
         return try {
-            val uid = requireUserId()
-            val docRef = mealLogsCollection(uid).document()
-            docPath = docRef.path
-            val payload = buildCreateMealLogPayload(
-                userId = uid,
-                title = title,
-                recognizedItemsSummary = recognizedItemsSummary,
-                estimatedCarbsGrams = estimatedCarbsGrams,
-                insulinUnits = insulinUnits,
-                category = category,
-                glucoseMgDl = glucoseMgDl,
-                usedCamera = usedCamera,
-                note = note,
-                timestampMillis = timestampMillis
-            )
-            docRef.set(payload).await()
-            Result.success(Unit)
+            val snap = mealLogsCollection(userId).document(cloudId).get().await()
+            if (!snap.exists()) return null
+            snap.toObject(
+                FirestoreMealLog::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )?.toMealLogEntity()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
+            handleFirestoreError(e, OperationType.GET, path)
+            null
         }
     }
 
@@ -242,6 +244,15 @@ class GlucoPulseRepository(
                 "category" to entry.category.name,
                 "note" to cleanNote,
                 "timestampMillis" to cleanTimestamp,
+                "isExtendedBolus" to entry.isExtendedBolus,
+                "immediatePercent" to entry.immediatePercent.coerceIn(0, 100).toLong(),
+                "immediateUnits" to entry.immediateUnits.coerceIn(0.0, 200.0),
+                "extendedUnits" to entry.extendedUnits.coerceIn(0.0, 200.0),
+                "extendedDurationHours" to entry.extendedDurationHours.coerceIn(0, 3).toLong(),
+                "secondPartStatus" to entry.secondPartStatus.name,
+                "secondPartLog" to entry.secondPartLog.trim().take(500),
+                "deliveryModeUsed" to entry.deliveryModeUsed.name,
+                "twoHourReminderScheduled" to entry.twoHourReminderScheduled,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (cleanGlucose != null) {
@@ -249,8 +260,97 @@ class GlucoPulseRepository(
             } else {
                 updatePayload["glucoseMgDl"] = FieldValue.delete()
             }
+            if (entry.secondPartScheduledAtMillis != null && entry.secondPartScheduledAtMillis > 0L) {
+                updatePayload["secondPartScheduledAtMillis"] = entry.secondPartScheduledAtMillis
+            } else {
+                updatePayload["secondPartScheduledAtMillis"] = FieldValue.delete()
+            }
+            if (entry.secondPartActionAtMillis != null && entry.secondPartActionAtMillis > 0L) {
+                updatePayload["secondPartActionAtMillis"] = entry.secondPartActionAtMillis
+            } else {
+                updatePayload["secondPartActionAtMillis"] = FieldValue.delete()
+            }
+            val cleanPost2h = entry.postMealGlucose2hMgDl?.takeIf { it in 20..600 }?.toLong()
+            if (cleanPost2h != null) {
+                updatePayload["postMealGlucose2hMgDl"] = cleanPost2h
+            } else {
+                updatePayload["postMealGlucose2hMgDl"] = FieldValue.delete()
+            }
+            if (entry.postMealGlucose2hAtMillis != null && entry.postMealGlucose2hAtMillis > 0L) {
+                updatePayload["postMealGlucose2hAtMillis"] = entry.postMealGlucose2hAtMillis
+            } else {
+                updatePayload["postMealGlucose2hAtMillis"] = FieldValue.delete()
+            }
+            val cleanMin = entry.carbsUncertaintyMinGrams?.takeIf { it in 0..1000 }?.toLong()
+            val cleanMax = entry.carbsUncertaintyMaxGrams?.takeIf { it in 0..1500 }?.toLong()
+            if (cleanMin != null && cleanMax != null) {
+                updatePayload["carbsUncertaintyMinGrams"] = cleanMin
+                updatePayload["carbsUncertaintyMaxGrams"] = cleanMax
+            } else {
+                updatePayload["carbsUncertaintyMinGrams"] = FieldValue.delete()
+                updatePayload["carbsUncertaintyMaxGrams"] = FieldValue.delete()
+            }
 
             docRef.update(updatePayload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordSecondPartOutcome(
+        entry: MealLogEntity,
+        action: SecondPartAction,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<MealLogEntity> {
+        val updated = SecondPartOutcomeHelper.applyAction(entry, action, nowMillis)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs/${entry.cloudId}"
+        return try {
+            val uid = requireUserId()
+            require(entry.cloudId.isNotBlank()) { "ID documento cloud mancante." }
+            val docRef = mealLogsCollection(uid).document(entry.cloudId)
+            docPath = docRef.path
+            val payload = mutableMapOf<String, Any>(
+                "secondPartStatus" to updated.secondPartStatus.name,
+                "secondPartActionAtMillis" to (updated.secondPartActionAtMillis ?: nowMillis),
+                "secondPartLog" to updated.secondPartLog.trim().take(500),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updated.secondPartScheduledAtMillis?.takeIf { it > 0L }?.let {
+                payload["secondPartScheduledAtMillis"] = it
+            }
+            docRef.update(payload).await()
+            Result.success(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordPostMealGlucose2h(
+        cloudId: String,
+        glucoseMgDl: Int,
+        recordedAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs/$cloudId"
+        return try {
+            val uid = requireUserId()
+            require(cloudId.isNotBlank()) { "ID documento cloud mancante." }
+            val safeGlucose = glucoseMgDl.coerceIn(20, 600).toLong()
+            val docRef = mealLogsCollection(uid).document(cloudId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "postMealGlucose2hMgDl" to safeGlucose,
+                    "postMealGlucose2hAtMillis" to recordedAtMillis.coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -323,54 +423,167 @@ class GlucoPulseRepository(
         }
     }
 
+    suspend fun restoreBackup(backup: GlucoPulseBackupPayload): Result<Int> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
+        return try {
+            val uid = requireUserId()
+            val sanitizedSettings = backup.settings.copy(
+                carbRatioSchedules = sanitizeSchedules(backup.settings.carbRatioSchedules),
+                extendedBolusPresets = sanitizePresets(backup.settings.extendedBolusPresets)
+            )
+            preferences.saveFullSettings(sanitizedSettings)
+
+            val settingsRef = therapySettingsDoc(uid)
+            val existingSettings = settingsRef.get().await()
+            if (existingSettings.exists()) {
+                settingsRef.update(buildUpdateSettingsPayload(sanitizedSettings)).await()
+            } else {
+                settingsRef.set(buildCreateSettingsPayload(uid, sanitizedSettings)).await()
+            }
+
+            // Replace diary entries atomically per batch
+            val col = mealLogsCollection(uid)
+            path = col.path
+            val oldDocs = col.get().await().documents
+            for (chunk in oldDocs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            mealLogDao.deleteAll()
+
+            var restored = 0
+            for (chunk in backup.mealLogs.chunked(400)) {
+                val batch = db.batch()
+                chunk.forEach { log ->
+                    val docRef = col.document()
+                    batch.set(docRef, buildCreateMealLogPayload(uid, log))
+                    restored++
+                }
+                batch.commit().await()
+            }
+            Result.success(restored)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveParameters(
         carbRatioGramsPerUnit: Double,
         correctionFactorMgDlPerUnit: Double,
         targetGlucoseMgDl: Int,
         roundingStep: PenRoundingStep,
         glucoseUnit: GlucoseUnit,
-        carbRatioSchedules: List<CarbRatioSchedule> = emptyList()
+        carbRatioSchedules: List<CarbRatioSchedule> = emptyList(),
+        useInsulinPump: Boolean? = null,
+        highDoseConfirmationThresholdUnits: Double? = null,
+        enableTwoHourGlucoseReminder: Boolean? = null,
+        extendedBolusPresets: List<ExtendedBolusPreset>? = null
     ): Result<Unit> {
-        val cleanSchedules = sanitizeSchedules(carbRatioSchedules)
-        preferences.saveParameters(
-            carbRatioGramsPerUnit = carbRatioGramsPerUnit,
-            correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
-            targetGlucoseMgDl = targetGlucoseMgDl,
-            roundingStep = roundingStep,
+        val currentLocal = preferences.getCurrentSettings()
+        val updated = TherapySettings(
             glucoseUnit = glucoseUnit,
-            carbRatioSchedules = cleanSchedules
+            carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
+            correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
+            targetGlucoseMgDl = targetGlucoseMgDl.coerceIn(70, 200),
+            roundingStep = roundingStep,
+            insulinDurationHours = currentLocal.insulinDurationHours.coerceIn(3, 6),
+            carbRatioSchedules = sanitizeSchedules(carbRatioSchedules),
+            useInsulinPump = useInsulinPump ?: currentLocal.useInsulinPump,
+            highDoseConfirmationThresholdUnits = (highDoseConfirmationThresholdUnits
+                ?: currentLocal.highDoseConfirmationThresholdUnits).coerceIn(1.0, 100.0),
+            enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
+                ?: currentLocal.enableTwoHourGlucoseReminder,
+            extendedBolusPresets = sanitizePresets(
+                extendedBolusPresets ?: currentLocal.extendedBolusPresets
+            )
+        )
+        preferences.saveFullSettings(updated)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
+        return try {
+            val uid = requireUserId()
+            val docRef = therapySettingsDoc(uid)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(buildUpdateSettingsPayload(updated)).await()
+            } else {
+                docRef.set(buildCreateSettingsPayload(uid, updated)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveExtendedBolusPresets(presets: List<ExtendedBolusPreset>): Result<Unit> {
+        val clean = sanitizePresets(presets)
+        preferences.saveExtendedBolusPresets(clean)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
+        return try {
+            val uid = requireUserId()
+            val docRef = therapySettingsDoc(uid)
+            docPath = docRef.path
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "extendedBolusPresets" to serializePresets(clean),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val local = preferences.getCurrentSettings().copy(extendedBolusPresets = clean)
+                docRef.set(buildCreateSettingsPayload(uid, local)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveSafetyAndModePreferences(
+        useInsulinPump: Boolean,
+        highDoseThresholdUnits: Double,
+        enableTwoHourGlucoseReminder: Boolean
+    ): Result<Unit> {
+        val clampedThreshold = highDoseThresholdUnits.coerceIn(1.0, 100.0)
+        preferences.saveSafetyAndModePreferences(
+            useInsulinPump = useInsulinPump,
+            highDoseThresholdUnits = clampedThreshold,
+            enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
         )
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
         return try {
             val uid = requireUserId()
             val docRef = therapySettingsDoc(uid)
             docPath = docRef.path
-            val currentDuration = preferences.getCurrentSettings().insulinDurationHours.coerceIn(3, 6)
-            val updated = TherapySettings(
-                glucoseUnit = glucoseUnit,
-                carbRatioGramsPerUnit = carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
-                correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
-                targetGlucoseMgDl = targetGlucoseMgDl.coerceIn(70, 200),
-                roundingStep = roundingStep,
-                insulinDurationHours = currentDuration,
-                carbRatioSchedules = cleanSchedules
-            )
             val existing = docRef.get().await()
             if (existing.exists()) {
                 docRef.update(
                     mapOf(
-                        "glucoseUnit" to updated.glucoseUnit.name,
-                        "carbRatioGramsPerUnit" to updated.carbRatioGramsPerUnit,
-                        "correctionFactorMgDlPerUnit" to updated.correctionFactorMgDlPerUnit,
-                        "targetGlucoseMgDl" to updated.targetGlucoseMgDl.toLong(),
-                        "roundingStep" to updated.roundingStep.name,
-                        "insulinDurationHours" to updated.insulinDurationHours.toLong(),
-                        "carbRatioSchedules" to serializeSchedules(cleanSchedules),
+                        "useInsulinPump" to useInsulinPump,
+                        "highDoseConfirmationThresholdUnits" to clampedThreshold,
+                        "enableTwoHourGlucoseReminder" to enableTwoHourGlucoseReminder,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             } else {
-                docRef.set(buildCreateSettingsPayload(uid, updated)).await()
+                val local = preferences.getCurrentSettings().copy(
+                    useInsulinPump = useInsulinPump,
+                    highDoseConfirmationThresholdUnits = clampedThreshold,
+                    enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
+                )
+                docRef.set(buildCreateSettingsPayload(uid, local)).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -412,23 +625,15 @@ class GlucoPulseRepository(
 
     private fun buildCreateMealLogPayload(
         userId: String,
-        title: String,
-        recognizedItemsSummary: String,
-        estimatedCarbsGrams: Int,
-        insulinUnits: Double,
-        category: DoseCategory,
-        glucoseMgDl: Int?,
-        usedCamera: Boolean,
-        note: String,
-        timestampMillis: Long
+        entry: MealLogEntity
     ): Map<String, Any> {
-        val cleanTitle = title.trim().ifBlank { category.labelIt }.take(120)
-        val cleanSummary = recognizedItemsSummary.trim().take(500)
-        val cleanCarbs = estimatedCarbsGrams.coerceIn(0, 1000).toLong()
-        val cleanUnits = insulinUnits.coerceIn(0.0, 200.0)
-        val cleanGlucose = glucoseMgDl?.takeIf { it in 20..600 }?.toLong()
-        val cleanNote = note.trim().take(500)
-        val cleanTimestamp = timestampMillis.coerceAtLeast(1L)
+        val cleanTitle = entry.title.trim().ifBlank { entry.category.labelIt }.take(120)
+        val cleanSummary = entry.recognizedItemsSummary.trim().take(500)
+        val cleanCarbs = entry.estimatedCarbsGrams.coerceIn(0, 1000).toLong()
+        val cleanUnits = entry.insulinUnits.coerceIn(0.0, 200.0)
+        val cleanGlucose = entry.glucoseMgDl?.takeIf { it in 20..600 }?.toLong()
+        val cleanNote = entry.note.trim().take(500)
+        val cleanTimestamp = entry.timestampMillis.coerceAtLeast(1L)
 
         val map = mutableMapOf<String, Any>(
             "userId" to userId,
@@ -436,15 +641,40 @@ class GlucoPulseRepository(
             "recognizedItemsSummary" to cleanSummary,
             "estimatedCarbsGrams" to cleanCarbs,
             "insulinUnits" to cleanUnits,
-            "category" to category.name,
-            "usedCamera" to usedCamera,
+            "category" to entry.category.name,
+            "usedCamera" to entry.usedCamera,
             "note" to cleanNote,
             "timestampMillis" to cleanTimestamp,
+            "isExtendedBolus" to entry.isExtendedBolus,
+            "immediatePercent" to entry.immediatePercent.coerceIn(0, 100).toLong(),
+            "immediateUnits" to entry.immediateUnits.coerceIn(0.0, 200.0),
+            "extendedUnits" to entry.extendedUnits.coerceIn(0.0, 200.0),
+            "extendedDurationHours" to entry.extendedDurationHours.coerceIn(0, 3).toLong(),
+            "secondPartStatus" to entry.secondPartStatus.name,
+            "secondPartLog" to entry.secondPartLog.trim().take(500),
+            "deliveryModeUsed" to entry.deliveryModeUsed.name,
+            "twoHourReminderScheduled" to entry.twoHourReminderScheduled,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (cleanGlucose != null) {
-            map["glucoseMgDl"] = cleanGlucose
+        if (cleanGlucose != null) map["glucoseMgDl"] = cleanGlucose
+        entry.secondPartScheduledAtMillis?.takeIf { it > 0L }?.let {
+            map["secondPartScheduledAtMillis"] = it
+        }
+        entry.secondPartActionAtMillis?.takeIf { it > 0L }?.let {
+            map["secondPartActionAtMillis"] = it
+        }
+        entry.postMealGlucose2hMgDl?.takeIf { it in 20..600 }?.let {
+            map["postMealGlucose2hMgDl"] = it.toLong()
+        }
+        entry.postMealGlucose2hAtMillis?.takeIf { it > 0L }?.let {
+            map["postMealGlucose2hAtMillis"] = it
+        }
+        val minCho = entry.carbsUncertaintyMinGrams?.takeIf { it in 0..1000 }?.toLong()
+        val maxCho = entry.carbsUncertaintyMaxGrams?.takeIf { it in 0..1500 }?.toLong()
+        if (minCho != null && maxCho != null) {
+            map["carbsUncertaintyMinGrams"] = minCho
+            map["carbsUncertaintyMaxGrams"] = maxCho
         }
         return map
     }
@@ -454,6 +684,7 @@ class GlucoPulseRepository(
         settings: TherapySettings
     ): Map<String, Any> {
         val cleanSchedules = sanitizeSchedules(settings.carbRatioSchedules)
+        val cleanPresets = sanitizePresets(settings.extendedBolusPresets)
         return mapOf(
             "userId" to userId,
             "glucoseUnit" to settings.glucoseUnit.name,
@@ -463,7 +694,30 @@ class GlucoPulseRepository(
             "roundingStep" to settings.roundingStep.name,
             "insulinDurationHours" to settings.insulinDurationHours.coerceIn(3, 6).toLong(),
             "carbRatioSchedules" to serializeSchedules(cleanSchedules),
+            "useInsulinPump" to settings.useInsulinPump,
+            "highDoseConfirmationThresholdUnits" to settings.highDoseConfirmationThresholdUnits.coerceIn(1.0, 100.0),
+            "enableTwoHourGlucoseReminder" to settings.enableTwoHourGlucoseReminder,
+            "extendedBolusPresets" to serializePresets(cleanPresets),
             "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildUpdateSettingsPayload(settings: TherapySettings): Map<String, Any> {
+        val cleanSchedules = sanitizeSchedules(settings.carbRatioSchedules)
+        val cleanPresets = sanitizePresets(settings.extendedBolusPresets)
+        return mapOf(
+            "glucoseUnit" to settings.glucoseUnit.name,
+            "carbRatioGramsPerUnit" to settings.carbRatioGramsPerUnit.coerceIn(1.0, 100.0),
+            "correctionFactorMgDlPerUnit" to settings.correctionFactorMgDlPerUnit.coerceIn(5.0, 250.0),
+            "targetGlucoseMgDl" to settings.targetGlucoseMgDl.coerceIn(70, 200).toLong(),
+            "roundingStep" to settings.roundingStep.name,
+            "insulinDurationHours" to settings.insulinDurationHours.coerceIn(3, 6).toLong(),
+            "carbRatioSchedules" to serializeSchedules(cleanSchedules),
+            "useInsulinPump" to settings.useInsulinPump,
+            "highDoseConfirmationThresholdUnits" to settings.highDoseConfirmationThresholdUnits.coerceIn(1.0, 100.0),
+            "enableTwoHourGlucoseReminder" to settings.enableTwoHourGlucoseReminder,
+            "extendedBolusPresets" to serializePresets(cleanPresets),
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }
@@ -489,6 +743,23 @@ class GlucoPulseRepository(
             .sortedBy { it.startMinutes }
     }
 
+    private fun sanitizePresets(presets: List<ExtendedBolusPreset>): List<ExtendedBolusPreset> {
+        return presets
+            .filter { !it.isBuiltIn }
+            .mapNotNull { preset ->
+                val cleanLabel = preset.label.trim().take(40)
+                if (cleanLabel.isEmpty()) return@mapNotNull null
+                ExtendedBolusPreset(
+                    id = preset.id.trim().ifBlank { "custom_${cleanLabel.lowercase().hashCode()}" }.take(64),
+                    label = cleanLabel,
+                    immediatePercent = preset.immediatePercent.coerceIn(0, 100),
+                    durationHours = preset.durationHours.coerceIn(1, 3),
+                    isBuiltIn = false
+                )
+            }
+            .take(ExtendedBolusPresets.MAX_CUSTOM_PRESETS)
+    }
+
     private fun serializeSchedules(schedules: List<CarbRatioSchedule>): List<Map<String, Any>> {
         return schedules.take(CarbRatioSchedule.MAX_SCHEDULES).map { slot ->
             val item = mutableMapOf<String, Any>(
@@ -505,6 +776,17 @@ class GlucoPulseRepository(
                 item["targetGlucoseMgDl"] = target.toLong()
             }
             item
+        }
+    }
+
+    private fun serializePresets(presets: List<ExtendedBolusPreset>): List<Map<String, Any>> {
+        return presets.take(ExtendedBolusPresets.MAX_CUSTOM_PRESETS).map { preset ->
+            mapOf(
+                "id" to preset.id.trim().ifBlank { "custom_${preset.label.hashCode()}" }.take(64),
+                "label" to preset.label.trim().ifBlank { "Pasto" }.take(40),
+                "immediatePercent" to preset.immediatePercent.coerceIn(0, 100).toLong(),
+                "durationHours" to preset.durationHours.coerceIn(1, 3).toLong()
+            )
         }
     }
 }

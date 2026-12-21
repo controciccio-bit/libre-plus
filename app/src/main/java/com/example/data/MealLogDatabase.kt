@@ -16,6 +16,7 @@ import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import kotlin.math.roundToInt
 
 @Entity(tableName = "meal_logs")
 data class MealLogEntity(
@@ -29,8 +30,47 @@ data class MealLogEntity(
     val usedCamera: Boolean = false,
     val note: String = "",
     val timestampMillis: Long = System.currentTimeMillis(),
-    val cloudId: String = ""
-)
+    val cloudId: String = "",
+    // Extended bolus & follow-up fields (all backward-compatible defaults)
+    val isExtendedBolus: Boolean = false,
+    val immediatePercent: Int = 100,
+    val immediateUnits: Double = 0.0,
+    val extendedUnits: Double = 0.0,
+    val extendedDurationHours: Int = 0,
+    val secondPartScheduledAtMillis: Long? = null,
+    val secondPartStatus: SecondPartStatus = SecondPartStatus.NOT_APPLICABLE,
+    val secondPartActionAtMillis: Long? = null,
+    val secondPartLog: String = "",
+    val deliveryModeUsed: BolusDeliveryMode = BolusDeliveryMode.PEN,
+    val postMealGlucose2hMgDl: Int? = null,
+    val postMealGlucose2hAtMillis: Long? = null,
+    val carbsUncertaintyMinGrams: Int? = null,
+    val carbsUncertaintyMaxGrams: Int? = null,
+    val twoHourReminderScheduled: Boolean = false
+) {
+    fun effectiveImmediateUnits(): Double {
+        if (!isExtendedBolus) return insulinUnits
+        return if (immediateUnits > 0.0 || extendedUnits > 0.0) {
+            immediateUnits
+        } else {
+            insulinUnits
+        }
+    }
+
+    fun effectiveExtendedUnits(): Double {
+        if (!isExtendedBolus) return 0.0
+        return if (extendedUnits > 0.0) {
+            extendedUnits
+        } else {
+            ((insulinUnits - effectiveImmediateUnits()).coerceAtLeast(0.0) * 100.0).roundToInt() / 100.0
+        }
+    }
+
+    fun isPendingSecondPart(): Boolean =
+        isExtendedBolus &&
+            deliveryModeUsed == BolusDeliveryMode.PEN &&
+            (secondPartStatus == SecondPartStatus.PENDING || secondPartStatus == SecondPartStatus.SNOOZED)
+}
 
 class GlucoTypeConverters {
     @TypeConverter
@@ -39,6 +79,20 @@ class GlucoTypeConverters {
     @TypeConverter
     fun toDoseCategory(value: String): DoseCategory =
         DoseCategory.entries.firstOrNull { it.name == value } ?: DoseCategory.MEAL_BOLUS
+
+    @TypeConverter
+    fun fromSecondPartStatus(value: SecondPartStatus): String = value.name
+
+    @TypeConverter
+    fun toSecondPartStatus(value: String): SecondPartStatus =
+        SecondPartStatus.entries.firstOrNull { it.name == value } ?: SecondPartStatus.NOT_APPLICABLE
+
+    @TypeConverter
+    fun fromDeliveryMode(value: BolusDeliveryMode): String = value.name
+
+    @TypeConverter
+    fun toDeliveryMode(value: String): BolusDeliveryMode =
+        BolusDeliveryMode.entries.firstOrNull { it.name == value } ?: BolusDeliveryMode.PEN
 }
 
 @Dao
@@ -51,6 +105,9 @@ interface MealLogDao {
 
     @Query("SELECT * FROM meal_logs ORDER BY timestampMillis DESC")
     suspend fun getAllLogs(): List<MealLogEntity>
+
+    @Query("SELECT * FROM meal_logs WHERE cloudId = :cloudId LIMIT 1")
+    suspend fun getByCloudId(cloudId: String): MealLogEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: MealLogEntity): Long
@@ -67,7 +124,7 @@ interface MealLogDao {
 
 @Database(
     entities = [MealLogEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(GlucoTypeConverters::class)
@@ -78,9 +135,29 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
-        private val MIGRATION_3_4 = object : Migration(3, 4) {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE meal_logs ADD COLUMN cloudId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN isExtendedBolus INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN immediatePercent INTEGER NOT NULL DEFAULT 100")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN immediateUnits REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN extendedUnits REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN extendedDurationHours INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN secondPartScheduledAtMillis INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN secondPartStatus TEXT NOT NULL DEFAULT 'NOT_APPLICABLE'")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN secondPartActionAtMillis INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN secondPartLog TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN deliveryModeUsed TEXT NOT NULL DEFAULT 'PEN'")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN postMealGlucose2hMgDl INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN postMealGlucose2hAtMillis INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN carbsUncertaintyMinGrams INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN carbsUncertaintyMaxGrams INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN twoHourReminderScheduled INTEGER NOT NULL DEFAULT 0")
             }
         }
 
@@ -91,7 +168,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "glucopulse_local.db"
                 )
-                    .addMigrations(MIGRATION_3_4)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

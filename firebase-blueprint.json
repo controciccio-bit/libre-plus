@@ -2,60 +2,36 @@
   "entities": {
     "MealLog": {
       "title": "MealLog",
-      "description": "Food intake, blood glucose reading, and rapid/basal insulin log entry owned by a user.",
+      "description": "Food intake, blood glucose reading, rapid/extended/basal insulin log entry, and 2h follow-up owned by a user.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Authenticated Firebase UID of the record owner."
-        },
-        "title": {
-          "type": "string",
-          "description": "Meal or dose title (1..120 chars)."
-        },
-        "recognizedItemsSummary": {
-          "type": "string",
-          "description": "Comma-separated summary of recognized foods (0..500 chars)."
-        },
-        "estimatedCarbsGrams": {
-          "type": "integer",
-          "description": "Estimated carbohydrates in grams (0..1000)."
-        },
-        "insulinUnits": {
-          "type": "number",
-          "description": "Insulin units administered (0..200)."
-        },
-        "category": {
-          "type": "string",
-          "enum": ["MEAL_BOLUS", "CORRECTION", "BASAL", "MEAL_ONLY"],
-          "description": "Dose category."
-        },
-        "glucoseMgDl": {
-          "type": "integer",
-          "description": "Optional blood glucose in mg/dL (20..600)."
-        },
-        "usedCamera": {
-          "type": "boolean",
-          "description": "Whether the entry originated from a camera/photo meal analysis."
-        },
-        "note": {
-          "type": "string",
-          "description": "Optional user note (0..500 chars)."
-        },
-        "timestampMillis": {
-          "type": "integer",
-          "description": "Event timestamp in epoch milliseconds."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server-assigned creation timestamp via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server-assigned last modification timestamp via FieldValue.serverTimestamp()."
-        }
+        "userId": { "type": "string", "description": "Authenticated Firebase UID of the record owner." },
+        "title": { "type": "string", "description": "Meal or dose title (1..120 chars)." },
+        "recognizedItemsSummary": { "type": "string", "description": "Comma-separated summary of recognized foods (0..500 chars)." },
+        "estimatedCarbsGrams": { "type": "integer", "description": "Estimated carbohydrates in grams (0..1000)." },
+        "insulinUnits": { "type": "number", "description": "Total approved insulin units (0..200)." },
+        "category": { "type": "string", "enum": ["MEAL_BOLUS", "CORRECTION", "BASAL", "MEAL_ONLY"] },
+        "glucoseMgDl": { "type": "integer", "description": "Optional pre-meal blood glucose in mg/dL (20..600)." },
+        "usedCamera": { "type": "boolean" },
+        "note": { "type": "string", "description": "Optional user note (0..500 chars)." },
+        "timestampMillis": { "type": "integer", "description": "Event timestamp in epoch milliseconds." },
+        "isExtendedBolus": { "type": "boolean", "description": "Optional: whether extended/dual-wave bolus was used." },
+        "immediatePercent": { "type": "integer", "description": "Optional: immediate portion percentage (0..100)." },
+        "immediateUnits": { "type": "number", "description": "Optional: immediate insulin units (0..200)." },
+        "extendedUnits": { "type": "number", "description": "Optional: extended insulin units (0..200)." },
+        "extendedDurationHours": { "type": "integer", "description": "Optional: extended duration in hours (0..3)." },
+        "secondPartScheduledAtMillis": { "type": "integer", "description": "Optional: expected epoch ms for second part." },
+        "secondPartStatus": { "type": "string", "enum": ["NOT_APPLICABLE", "PENDING", "DONE", "SNOOZED", "SKIPPED"] },
+        "secondPartActionAtMillis": { "type": "integer", "description": "Optional: epoch ms of latest second-part action." },
+        "secondPartLog": { "type": "string", "description": "Optional: pipe-delimited timestamped history (0..500 chars)." },
+        "deliveryModeUsed": { "type": "string", "enum": ["PEN", "PUMP"] },
+        "postMealGlucose2hMgDl": { "type": "integer", "description": "Optional: 2h post-meal glucose in mg/dL (20..600)." },
+        "postMealGlucose2hAtMillis": { "type": "integer", "description": "Optional: epoch ms of 2h glucose entry." },
+        "carbsUncertaintyMinGrams": { "type": "integer", "description": "Optional: lower bound of CHO estimate in grams." },
+        "carbsUncertaintyMaxGrams": { "type": "integer", "description": "Optional: upper bound of CHO estimate in grams." },
+        "twoHourReminderScheduled": { "type": "boolean", "description": "Optional: whether a 2h glucose check reminder was scheduled." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "userId",
@@ -73,87 +49,36 @@
     },
     "TherapySettings": {
       "title": "TherapySettings",
-      "description": "User-configured insulin therapy ratios, target glucose, unit, rounding step, and active insulin duration.",
+      "description": "User-configured insulin therapy ratios, target glucose, unit, rounding step, active insulin duration, delivery mode, safety threshold, and custom extended bolus presets.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Authenticated Firebase UID of the settings owner."
-        },
-        "glucoseUnit": {
-          "type": "string",
-          "enum": ["MG_DL", "MMOL_L"],
-          "description": "Preferred glucose display unit."
-        },
-        "carbRatioGramsPerUnit": {
-          "type": "number",
-          "description": "Grams of carbohydrates covered by 1 insulin unit (1..100)."
-        },
-        "correctionFactorMgDlPerUnit": {
-          "type": "number",
-          "description": "Insulin sensitivity factor in mg/dL per 1 unit (5..250)."
-        },
-        "targetGlucoseMgDl": {
-          "type": "integer",
-          "description": "Target blood glucose in mg/dL (70..200)."
-        },
-        "roundingStep": {
-          "type": "string",
-          "enum": ["HALF", "ONE"],
-          "description": "Insulin pen rounding step."
-        },
-        "insulinDurationHours": {
-          "type": "integer",
-          "description": "Rapid insulin action duration in hours (3..6)."
-        },
-        "carbRatioSchedules": {
+        "userId": { "type": "string" },
+        "glucoseUnit": { "type": "string", "enum": ["MG_DL", "MMOL_L"] },
+        "carbRatioGramsPerUnit": { "type": "number" },
+        "correctionFactorMgDlPerUnit": { "type": "number" },
+        "targetGlucoseMgDl": { "type": "integer" },
+        "roundingStep": { "type": "string", "enum": ["HALF", "ONE"] },
+        "insulinDurationHours": { "type": "integer" },
+        "carbRatioSchedules": { "type": "array" },
+        "useInsulinPump": { "type": "boolean", "description": "Optional: pump mode toggle (false = pen mode)." },
+        "highDoseConfirmationThresholdUnits": { "type": "number", "description": "Optional: explicit confirmation threshold in units (1..100)." },
+        "enableTwoHourGlucoseReminder": { "type": "boolean", "description": "Optional: default toggle for 2h post-meal glucose reminder." },
+        "extendedBolusPresets": {
           "type": "array",
-          "description": "Optional time-of-day insulin-to-carb ratio slots (max 12).",
+          "description": "Optional custom extended bolus presets (max 12).",
           "items": {
             "type": "object",
             "properties": {
-              "id": {
-                "type": "string",
-                "description": "Slot identifier (1..64 chars)."
-              },
-              "label": {
-                "type": "string",
-                "description": "Time slot label such as Colazione or Pranzo (1..40 chars)."
-              },
-              "startMinutes": {
-                "type": "integer",
-                "description": "Slot start minute of day (0..1439)."
-              },
-              "endMinutes": {
-                "type": "integer",
-                "description": "Slot end minute of day (0..1439)."
-              },
-              "carbRatioGramsPerUnit": {
-                "type": "number",
-                "description": "Grams of carbohydrates per 1 insulin unit in this slot (1..100)."
-              },
-              "correctionFactorMgDlPerUnit": {
-                "type": "number",
-                "description": "Optional slot insulin sensitivity factor in mg/dL per 1 unit (5..250)."
-              },
-              "targetGlucoseMgDl": {
-                "type": "integer",
-                "description": "Optional slot target blood glucose in mg/dL (70..200)."
-              }
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "immediatePercent": { "type": "integer" },
+              "durationHours": { "type": "integer" }
             },
-            "required": ["id", "label", "startMinutes", "endMinutes", "carbRatioGramsPerUnit"]
+            "required": ["id", "label", "immediatePercent", "durationHours"]
           }
         },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server-assigned creation timestamp via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server-assigned last modification timestamp via FieldValue.serverTimestamp()."
-        }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "userId",
@@ -170,15 +95,11 @@
   },
   "firestore": {
     "/users/{userId}/meal_logs/{logId}": {
-      "schema": {
-        "$ref": "#/entities/MealLog"
-      },
+      "schema": { "$ref": "#/entities/MealLog" },
       "description": "Per-user subcollection of meal carbohydrate estimates, glucose readings, and insulin doses."
     },
     "/users/{userId}/settings/{settingId}": {
-      "schema": {
-        "$ref": "#/entities/TherapySettings"
-      },
+      "schema": { "$ref": "#/entities/TherapySettings" },
       "description": "Per-user therapy parameters document stored at settingId 'therapy'."
     }
   }

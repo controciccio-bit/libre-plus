@@ -117,7 +117,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
-  implementation(libs.firebase.ai)
+  // implementation(libs.firebase.ai) // Disabled: AI calls route exclusively through backend proxy
   implementation(libs.firebase.firestore)
 
   implementation(libs.firebase.auth)
