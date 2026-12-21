@@ -222,10 +222,10 @@ fun DiaryScreen(
                 }
             }
 
-            uiState.sensorReadings.firstOrNull()?.let { latestSensor ->
+            if (uiState.sensorReadings.isNotEmpty()) {
                 item {
-                    com.example.ui.components.LatestSensorReadingStrip(
-                        reading = latestSensor,
+                    com.example.ui.components.HistoricalSensorSummaryCard(
+                        readings = uiState.sensorReadings,
                         glucoseUnit = uiState.settings.glucoseUnit
                     )
                 }

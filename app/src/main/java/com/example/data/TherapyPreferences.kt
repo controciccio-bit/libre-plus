@@ -36,6 +36,9 @@ class TherapyPreferences(private val context: Context) {
         val AUTO_BACKUP_URI = stringPreferencesKey("auto_backup_uri")
         val SENSOR_READINGS = stringPreferencesKey("imported_sensor_readings_json")
         val SENSOR_MAX_READINGS_LIMIT = intPreferencesKey("sensor_max_readings_limit")
+        val LIBREVIEW_TREE_URI = stringPreferencesKey("libreview_download_tree_uri")
+        val LIBREVIEW_TREE_LABEL = stringPreferencesKey("libreview_download_tree_label")
+        val LIBREVIEW_LAST_IMPORT_JSON = stringPreferencesKey("libreview_last_imported_file_json")
     }
 
     val favoriteMealsFlow: Flow<List<FavoriteMeal>> = context.therapyDataStore.data.map { prefs ->
@@ -61,6 +64,18 @@ class TherapyPreferences(private val context: Context) {
     val sensorMaxReadingsLimitFlow: Flow<Int> = context.therapyDataStore.data.map { prefs ->
         (prefs[Keys.SENSOR_MAX_READINGS_LIMIT] ?: SensorImportParser.DEFAULT_MAX_STORED_READINGS)
             .coerceIn(500, SensorImportParser.MAX_CONFIGURABLE_READINGS)
+    }
+
+    val libreViewTreeUriFlow: Flow<String?> = context.therapyDataStore.data.map { prefs ->
+        prefs[Keys.LIBREVIEW_TREE_URI]?.takeIf { it.isNotBlank() }
+    }
+
+    val libreViewTreeLabelFlow: Flow<String?> = context.therapyDataStore.data.map { prefs ->
+        prefs[Keys.LIBREVIEW_TREE_LABEL]?.takeIf { it.isNotBlank() }
+    }
+
+    val libreViewLastImportedFileFlow: Flow<LastImportedSensorFile?> = context.therapyDataStore.data.map { prefs ->
+        LastImportedSensorFile.decode(prefs[Keys.LIBREVIEW_LAST_IMPORT_JSON])
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -209,6 +224,28 @@ class TherapyPreferences(private val context: Context) {
     suspend fun saveSensorMaxReadingsLimit(limit: Int) {
         context.therapyDataStore.edit {
             it[Keys.SENSOR_MAX_READINGS_LIMIT] = limit.coerceIn(500, SensorImportParser.MAX_CONFIGURABLE_READINGS)
+        }
+    }
+
+    suspend fun saveLibreViewFolder(uriString: String?, label: String?) {
+        context.therapyDataStore.edit {
+            if (uriString.isNullOrBlank()) {
+                it.remove(Keys.LIBREVIEW_TREE_URI)
+                it.remove(Keys.LIBREVIEW_TREE_LABEL)
+            } else {
+                it[Keys.LIBREVIEW_TREE_URI] = uriString
+                it[Keys.LIBREVIEW_TREE_LABEL] = label?.takeIf { s -> s.isNotBlank() } ?: "Cartella selezionata"
+            }
+        }
+    }
+
+    suspend fun saveLibreViewLastImportedFile(record: LastImportedSensorFile?) {
+        context.therapyDataStore.edit {
+            if (record == null) {
+                it.remove(Keys.LIBREVIEW_LAST_IMPORT_JSON)
+            } else {
+                it[Keys.LIBREVIEW_LAST_IMPORT_JSON] = LastImportedSensorFile.encode(record)
+            }
         }
     }
 

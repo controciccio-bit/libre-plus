@@ -17,7 +17,8 @@ object PdfReportTextBuilder {
         logs: List<MealLogEntity>,
         parameterHistory: List<ParameterChangeEntry>,
         nowMillis: Long = System.currentTimeMillis(),
-        dateFmt: SimpleDateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+        dateFmt: SimpleDateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()),
+        sensorReadings: List<SensorReading> = emptyList()
     ): List<String> {
         val cutoff = nowMillis - periodDays.toLong() * 86_400_000L
         val filtered = logs
@@ -64,6 +65,17 @@ object PdfReportTextBuilder {
             }
             lines.add("")
         }
+        SensorImportParser.buildHistoricalSummary(
+            readings = sensorReadings,
+            periodDays = periodDays,
+            referenceNowMillis = nowMillis
+        )?.let { sensorSummary ->
+            lines.add("RIEPILOGO SENSORE STORICO IMPORTATO (SOLO CONSULTAZIONE)")
+            lines.add("• Letture nel periodo: ${sensorSummary.count} (${SensorImportParser.formatDateRangeIt(sensorSummary.firstTimestampMillis, sensorSummary.lastTimestampMillis)})")
+            lines.add("• Media: ${BolusCalculator.formatGlucose(sensorSummary.averageMgDl, unit)} • Min/Max: ${BolusCalculator.formatGlucose(sensorSummary.minMgDl, unit)} / ${BolusCalculator.formatGlucose(sensorSummary.maxMgDl, unit)}")
+            lines.add("• Distribuzione (70–180 mg/dL): In target ${sensorSummary.timeInRangePercent}% • Sotto 70: ${sensorSummary.belowRangePercent}% • Sopra 180: ${sensorSummary.aboveRangePercent}%")
+            lines.add("")
+        }
         lines.add("DETTAGLIO DIARIO CRONOLOGICO")
         if (filtered.isEmpty()) {
             lines.add("Nessuna voce registrata nel periodo selezionato.")
@@ -108,9 +120,16 @@ object PdfReportGenerator {
         periodDays: Int,
         settings: TherapySettings,
         logs: List<MealLogEntity>,
-        parameterHistory: List<ParameterChangeEntry>
+        parameterHistory: List<ParameterChangeEntry>,
+        sensorReadings: List<SensorReading> = emptyList()
     ): Result<File> = runCatching {
-        val lines = PdfReportTextBuilder.buildLines(periodDays, settings, logs, parameterHistory)
+        val lines = PdfReportTextBuilder.buildLines(
+            periodDays = periodDays,
+            settings = settings,
+            logs = logs,
+            parameterHistory = parameterHistory,
+            sensorReadings = sensorReadings
+        )
         val doc = PdfDocument()
         val pageWidth = 595 // A4 pt
         val pageHeight = 842
@@ -155,7 +174,13 @@ object PdfReportGenerator {
             }
             val paint = when {
                 line.startsWith("GLUCOPULSE —") -> titlePaint
-                line in setOf("RIEPILOGO PERIODO", "PARAMETRI ATTUALI", "STORICO MODIFICHE PARAMETRI", "DETTAGLIO DIARIO CRONOLOGICO") -> sectionPaint
+                line in setOf(
+                    "RIEPILOGO PERIODO",
+                    "PARAMETRI ATTUALI",
+                    "STORICO MODIFICHE PARAMETRI",
+                    "RIEPILOGO SENSORE STORICO IMPORTATO (SOLO CONSULTAZIONE)",
+                    "DETTAGLIO DIARIO CRONOLOGICO"
+                ) -> sectionPaint
                 else -> bodyPaint
             }
             canvas.drawText(line, marginX, y, paint)

@@ -374,22 +374,93 @@ private fun GlucoPulseAppRoot(
         }
     }
 
+    var pendingOpenGuideAfterFolderGrant by remember { mutableStateOf(true) }
+
+    val openDownloadTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.onLibreViewFolderSelected(
+                uri = treeUri,
+                openGuideAfterGrant = pendingOpenGuideAfterFolderGrant
+            )
+        } else {
+            viewModel.onLibreViewFolderSelected(uri = null, openGuideAfterGrant = false)
+        }
+    }
+
+    val launchDownloadFolderPicker: (Boolean) -> Unit = { openGuideAfter ->
+        pendingOpenGuideAfterFolderGrant = openGuideAfter
+        openDownloadTreeLauncher.launch(com.example.data.LibreViewDownloadHelper.initialDownloadTreeUriHint())
+    }
+
     val importSensorLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val fileName = runCatching {
+            var fileName = "file_sensore.csv"
+            var fileSize = 0L
+            var lastModified = 0L
+            runCatching {
                 context.contentResolver.query(
                     uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    arrayOf(
+                        android.provider.OpenableColumns.DISPLAY_NAME,
+                        android.provider.OpenableColumns.SIZE
+                    ),
                     null,
                     null,
                     null
                 )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0) fileName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: fileName
+                        val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) fileSize = cursor.getLong(sizeIdx)
+                    }
                 }
-            }.getOrNull().orEmpty().ifBlank { "file_sensore.csv" }
-            viewModel.startSensorImportPreview(uri, fileName)
+            }
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                        lastModified = cursor.getLong(0)
+                    }
+                }
+            }
+            val meta = if (fileSize > 0L && lastModified > 0L) {
+                com.example.data.DiscoveredCsvCandidate(
+                    uriString = uri.toString(),
+                    displayName = fileName,
+                    sizeBytes = fileSize,
+                    lastModifiedMillis = lastModified
+                )
+            } else null
+            viewModel.startSensorImportPreview(uri = uri, fileName = fileName, candidateMetadata = meta)
+        }
+    }
+
+    val openManualSensorPicker: () -> Unit = {
+        importSensorLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/json", "text/plain"))
+    }
+
+    val openLibreViewBrowser: () -> Unit = {
+        val url = viewModel.onOpenLibreViewInBrowser()
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            viewModel.showMessage("Impossibile aprire il browser per LibreView.")
         }
     }
 
@@ -459,7 +530,7 @@ private fun GlucoPulseAppRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshExactAlarmStatus()
+                viewModel.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -695,9 +766,17 @@ private fun GlucoPulseAppRoot(
                                         }
                                 }
                             },
-                            onImportSensorFileClick = {
-                                importSensorLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/json", "text/plain"))
+                            onLibreViewDownloadClick = viewModel::onLibreViewDownloadClicked,
+                            onChangeLibreViewFolderClick = { launchDownloadFolderPicker(false) },
+                            onRevokeLibreViewFolderClick = {
+                                viewModel.onRevokeLibreViewFolderPermission { treeUri ->
+                                    context.contentResolver.releasePersistableUriPermission(
+                                        treeUri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    )
+                                }
                             },
+                            onImportSensorFileClick = openManualSensorPicker,
                             onClearSensorDataClick = viewModel::clearSensorReadings,
                             onSignOutClick = {
                                 GoogleAuthHelper.signOut(
@@ -773,6 +852,81 @@ private fun GlucoPulseAppRoot(
                 )
             }
             com.example.ui.SensorImportUiState.Idle -> Unit
+        }
+
+        when (val lvState = uiState.libreViewFlowState) {
+            is com.example.ui.LibreViewFlowUiState.ExplainFolderPermission -> {
+                com.example.ui.components.LibreViewFolderPermissionDialog(
+                    onGrantFolderClick = { launchDownloadFolderPicker(lvState.openGuideAfterGrant) },
+                    onManualPickerClick = {
+                        viewModel.dismissLibreViewFlow()
+                        openManualSensorPicker()
+                    },
+                    onDismiss = viewModel::dismissLibreViewFlow
+                )
+            }
+            com.example.ui.LibreViewFlowUiState.GuidedSteps -> {
+                com.example.ui.components.LibreViewGuidedFlowDialog(
+                    folderLabel = uiState.libreViewFolderLabel,
+                    onOpenBrowserClick = openLibreViewBrowser,
+                    onChangeFolderClick = { launchDownloadFolderPicker(true) },
+                    onManualPickerClick = {
+                        viewModel.dismissLibreViewFlow()
+                        openManualSensorPicker()
+                    },
+                    onDismiss = viewModel::dismissLibreViewFlow
+                )
+            }
+            com.example.ui.LibreViewFlowUiState.ScanningFolder -> {
+                com.example.ui.components.LibreViewScanningFolderDialog(
+                    onCancel = viewModel::cancelLibreViewScan
+                )
+            }
+            com.example.ui.LibreViewFlowUiState.NoNewCsvFound -> {
+                com.example.ui.components.LibreViewNoCsvFoundDialog(
+                    folderLabel = uiState.libreViewFolderLabel,
+                    onRecheckClick = viewModel::onRecheckLibreViewFolder,
+                    onManualPickerClick = {
+                        viewModel.dismissLibreViewFlow()
+                        openManualSensorPicker()
+                    },
+                    onReopenLibreViewClick = openLibreViewBrowser,
+                    onDismiss = viewModel::dismissLibreViewFlow
+                )
+            }
+            is com.example.ui.LibreViewFlowUiState.MultipleCandidatesFound -> {
+                com.example.ui.components.LibreViewMultipleCandidatesDialog(
+                    candidates = lvState.candidates,
+                    onSelectCandidate = viewModel::onSelectLibreViewCandidate,
+                    onManualPickerClick = {
+                        viewModel.dismissLibreViewFlow()
+                        openManualSensorPicker()
+                    },
+                    onDismiss = viewModel::dismissLibreViewFlow
+                )
+            }
+            is com.example.ui.LibreViewFlowUiState.AlreadyImportedNotice -> {
+                com.example.ui.components.LibreViewAlreadyImportedDialog(
+                    candidate = lvState.candidate,
+                    onPreviewAnywayClick = viewModel::onSelectLibreViewCandidate,
+                    onManualPickerClick = {
+                        viewModel.dismissLibreViewFlow()
+                        openManualSensorPicker()
+                    },
+                    onDismiss = viewModel::dismissLibreViewFlow
+                )
+            }
+            com.example.ui.LibreViewFlowUiState.PermissionRevokedOrDenied -> {
+                com.example.ui.components.LibreViewPermissionRevokedDialog(
+                    onGrantFolderClick = { launchDownloadFolderPicker(true) },
+                    onManualPickerClick = {
+                        viewModel.dismissLibreViewFlow()
+                        openManualSensorPicker()
+                    },
+                    onDismiss = viewModel::dismissLibreViewFlow
+                )
+            }
+            com.example.ui.LibreViewFlowUiState.Idle -> Unit
         }
 
         editingLogFromIob?.let { entry ->

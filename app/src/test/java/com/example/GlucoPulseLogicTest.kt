@@ -14,9 +14,14 @@ import com.example.data.ParameterChangeCodec
 import com.example.data.ParameterChangeTracker
 import com.example.data.PdfReportTextBuilder
 import com.example.data.DetectedGlucoseUnit
+import com.example.data.DiscoveredCsvCandidate
+import com.example.data.LastImportedSensorFile
+import com.example.data.LibreViewDownloadHelper
+import com.example.data.LibreViewScanOutcome
 import com.example.data.SensorImportException
 import com.example.data.SensorImportParser
 import com.example.data.SensorImportPeriod
+import com.example.data.SensorReading
 import java.io.BufferedReader
 import java.io.Reader
 import java.io.StringReader
@@ -1246,5 +1251,138 @@ class GlucoPulseLogicTest {
         ).exceptionOrNull()
         assertTrue(cancelErr is CancellationException)
         assertTrue(seen < 20_000)
+    }
+
+    @Test
+    fun libreViewDownloadHelper_detectsNewSingleMultiNoFileAndRespectsPrivacyFilter() {
+        val browserOpenedAt = 1_750_000_000_000L
+        val oldCsv = DiscoveredCsvCandidate(
+            uriString = "content://doc/old",
+            displayName = "Export_glucose_old.csv",
+            sizeBytes = 12_000L,
+            lastModifiedMillis = browserOpenedAt - 600_000L,
+            mimeType = "text/csv"
+        )
+        val unrelatedPdf = DiscoveredCsvCandidate(
+            uriString = "content://doc/pdf",
+            displayName = "referto_glucose.pdf",
+            sizeBytes = 90_000L,
+            lastModifiedMillis = browserOpenedAt + 10_000L,
+            mimeType = "application/pdf"
+        )
+        val newLibreCsv = DiscoveredCsvCandidate(
+            uriString = "content://doc/new1",
+            displayName = "MarioRossi_glucose_21-12-2026.csv",
+            sizeBytes = 420_000L,
+            lastModifiedMillis = browserOpenedAt + 15_000L,
+            mimeType = "text/csv"
+        )
+        val secondCsv = DiscoveredCsvCandidate(
+            uriString = "content://doc/new2",
+            displayName = "export_custom.csv",
+            sizeBytes = 55_000L,
+            lastModifiedMillis = browserOpenedAt + 25_000L,
+            mimeType = "text/csv"
+        )
+
+        var headerCheckedUris = mutableListOf<String>()
+
+        // 1. Only old CSV + recent PDF -> NoNewCsvFound, never reads PDF header
+        val noNew = LibreViewDownloadHelper.selectRecentCandidates(
+            candidates = listOf(oldCsv, unrelatedPdf),
+            browserOpenedAtMillis = browserOpenedAt,
+            lastImported = null,
+            headerVerifier = { headerCheckedUris.add(it.uriString); false }
+        )
+        assertEquals(LibreViewScanOutcome.NoNewCsvFound, noNew)
+        assertTrue(headerCheckedUris.isEmpty())
+
+        // 2. Single new LibreView CSV -> SingleCandidate(isAlreadyImportedFile = false)
+        val singleNew = LibreViewDownloadHelper.selectRecentCandidates(
+            candidates = listOf(oldCsv, newLibreCsv, unrelatedPdf),
+            browserOpenedAtMillis = browserOpenedAt,
+            lastImported = null,
+            headerVerifier = { false }
+        )
+        assertTrue(singleNew is LibreViewScanOutcome.SingleCandidate)
+        val singleObj = singleNew as LibreViewScanOutcome.SingleCandidate
+        assertEquals(newLibreCsv, singleObj.candidate)
+        assertFalse(singleObj.isAlreadyImportedFile)
+
+        // 3. Re-importing exact same file -> flagged asAlreadyImportedFile = true
+        val lastRec = LastImportedSensorFile(
+            fileName = newLibreCsv.displayName,
+            sizeBytes = newLibreCsv.sizeBytes,
+            lastModifiedMillis = newLibreCsv.lastModifiedMillis,
+            importedAtMillis = browserOpenedAt + 20_000L
+        )
+        val encodedRec = LastImportedSensorFile.encode(lastRec)
+        assertEquals(lastRec, LastImportedSensorFile.decode(encodedRec))
+
+        val duplicateDetected = LibreViewDownloadHelper.selectRecentCandidates(
+            candidates = listOf(oldCsv, newLibreCsv),
+            browserOpenedAtMillis = browserOpenedAt,
+            lastImported = lastRec,
+            headerVerifier = { false }
+        )
+        assertTrue(duplicateDetected is LibreViewScanOutcome.SingleCandidate)
+        assertTrue((duplicateDetected as LibreViewScanOutcome.SingleCandidate).isAlreadyImportedFile)
+
+        // 4. Multiple recent CSVs (including non-obvious name verified by header sample) -> MultipleCandidates sorted newest-first
+        val multi = LibreViewDownloadHelper.selectRecentCandidates(
+            candidates = listOf(oldCsv, newLibreCsv, secondCsv),
+            browserOpenedAtMillis = browserOpenedAt,
+            lastImported = null,
+            headerVerifier = { c ->
+                c.uriString == secondCsv.uriString && SensorImportParser.isValidCsvHeaderSample(
+                    listOf(
+                        "Dati glucosio,Generato il,21-12-2026",
+                        "Dispositivo,Timestamp del dispositivo,Storico del glucosio mg/dL,Scansione del glucosio mg/dL"
+                    )
+                )
+            }
+        )
+        assertTrue(multi is LibreViewScanOutcome.MultipleCandidates)
+        val list = (multi as LibreViewScanOutcome.MultipleCandidates).candidates
+        assertEquals(2, list.size)
+        assertEquals(secondCsv.uriString, list.first().uriString)
+        assertEquals(newLibreCsv.uriString, list[1].uriString)
+    }
+
+    @Test
+    fun sensorImportParser_mergeDeduplicatesByTimestampAndFeedsHistoricalReportOnly() {
+        val existing = listOf(
+            SensorReading(1_700_000_000_000L, 110, "→"),
+            SensorReading(1_700_000_900_000L, 125, "↗")
+        )
+        val incomingSameAndNew = listOf(
+            SensorReading(1_700_000_000_000L, 110, "→"),
+            SensorReading(1_700_000_900_000L, 125, "↗"),
+            SensorReading(1_700_001_800_000L, 140, "↑")
+        )
+
+        val reimportSame = SensorImportParser.mergeReadingsByTimestamp(existing, existing, maxReadings = 5_000)
+        assertEquals(2, reimportSame.readings.size)
+        assertEquals(0, reimportSame.newlyAddedCount)
+        assertEquals(2, reimportSame.alreadyPresentCount)
+
+        val merged = SensorImportParser.mergeReadingsByTimestamp(existing, incomingSameAndNew, maxReadings = 5_000)
+        assertEquals(3, merged.readings.size)
+        assertEquals(1, merged.newlyAddedCount)
+        assertEquals(2, merged.alreadyPresentCount)
+        assertEquals(140, merged.readings.first().glucoseMgDl)
+
+        val reportLines = PdfReportTextBuilder.buildLines(
+            periodDays = 30,
+            settings = TherapySettings(),
+            logs = emptyList(),
+            parameterHistory = emptyList(),
+            nowMillis = 1_700_002_000_000L,
+            sensorReadings = merged.readings
+        )
+        val reportText = reportLines.joinToString("\n")
+        assertTrue(reportText.contains("RIEPILOGO SENSORE STORICO IMPORTATO"))
+        assertTrue(reportText.contains("Letture nel periodo: 3"))
+        assertTrue(reportText.contains("In target 100%"))
     }
 }

@@ -96,6 +96,9 @@ fun ParametersScreen(
     onRunAutoBackupNowClick: () -> Unit = {},
     onRestoreLastAutoBackupClick: () -> Unit = {},
     onExportPdfReportClick: (periodDays: Int) -> Unit = {},
+    onLibreViewDownloadClick: () -> Unit = {},
+    onChangeLibreViewFolderClick: () -> Unit = {},
+    onRevokeLibreViewFolderClick: () -> Unit = {},
     onImportSensorFileClick: () -> Unit = {},
     onClearSensorDataClick: () -> Unit = {},
     onSignOutClick: () -> Unit,
@@ -491,6 +494,11 @@ fun ParametersScreen(
                     oldestReading = uiState.sensorReadings.lastOrNull(),
                     maxReadingsLimit = uiState.sensorMaxReadingsLimit,
                     glucoseUnit = settings.glucoseUnit,
+                    downloadFolderLabel = uiState.libreViewFolderLabel,
+                    lastImportedFile = uiState.libreViewLastImportedFile,
+                    onLibreViewDownloadClick = onLibreViewDownloadClick,
+                    onChangeDownloadFolderClick = onChangeLibreViewFolderClick,
+                    onRevokeDownloadFolderClick = onRevokeLibreViewFolderClick,
                     onImportFileClick = onImportSensorFileClick,
                     onClearSensorDataClick = onClearSensorDataClick
                 )

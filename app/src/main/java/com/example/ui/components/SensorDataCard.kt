@@ -14,7 +14,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WarningAmber
@@ -22,6 +24,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BolusCalculator
 import com.example.data.GlucoseUnit
+import com.example.data.LastImportedSensorFile
+import com.example.data.LibreViewDownloadHelper
 import com.example.data.SensorImportDiagnostics
 import com.example.data.SensorImportParser
 import com.example.data.SensorImportPeriod
@@ -54,10 +59,9 @@ import java.util.Locale
 fun LatestSensorReadingStrip(
     reading: SensorReading,
     glucoseUnit: GlucoseUnit,
-    onUseInCalculator: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -69,40 +73,26 @@ fun LatestSensorReadingStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Sensors,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+            Icon(
+                imageVector = Icons.Filled.Sensors,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+                Text(
+                    text = "Storico sensore: ${BolusCalculator.formatGlucose(reading.glucoseMgDl, glucoseUnit)} ${reading.trendArrow}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "Sensore importato: ${BolusCalculator.formatGlucose(reading.glucoseMgDl, glucoseUnit)} ${reading.trendArrow}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${reading.trendLabelIt()} • ${dateFmt.format(Date(reading.timestampMillis))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            if (onUseInCalculator != null) {
-                TextButton(
-                    onClick = onUseInCalculator,
-                    modifier = Modifier.testTag("use_sensor_glucose_btn")
-                ) {
-                    Text("Usa")
-                }
+                Text(
+                    text = "${reading.trendLabelIt()} • ${dateFmt.format(Date(reading.timestampMillis))} (solo storico)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -115,6 +105,11 @@ fun SensorImportCard(
     oldestReading: SensorReading?,
     maxReadingsLimit: Int,
     glucoseUnit: GlucoseUnit,
+    downloadFolderLabel: String?,
+    lastImportedFile: LastImportedSensorFile?,
+    onLibreViewDownloadClick: () -> Unit,
+    onChangeDownloadFolderClick: () -> Unit,
+    onRevokeDownloadFolderClick: () -> Unit,
     onImportFileClick: () -> Unit,
     onClearSensorDataClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -141,16 +136,69 @@ fun SensorImportCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Sensore Glicemico (Importazione File)",
+                    text = "Sensore Glicemico (Storico)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
             Text(
-                text = "Importa letture da CSV LibreLink/LibreView (anche file molto grandi, con selezione periodo e anteprima) o JSON/Nightscout locale, senza servizi cloud né chiavi API. Limite attuale: ${numFmt.format(maxReadingsLimit)} letture più recenti.",
+                text = "Scarica il CSV da LibreView nel browser oppure importa manualmente un file CSV/JSON locale. Le letture restano storiche (diario, grafici e report) e non vengono mai usate per calcolo bolo, insulina attiva o avvisi ipo. Limite: ${numFmt.format(maxReadingsLimit)} letture.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Button(
+                onClick = onLibreViewDownloadClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("libreview_download_btn")
+            ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Scarica dati da LibreView")
+            }
+
+            if (!downloadFolderLabel.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Rilevamento automatico attivo: $downloadFolderLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = onChangeDownloadFolderClick,
+                                modifier = Modifier.testTag("libreview_change_folder_btn")
+                            ) {
+                                Text("Cambia cartella")
+                            }
+                            TextButton(
+                                onClick = onRevokeDownloadFolderClick,
+                                modifier = Modifier.testTag("libreview_revoke_folder_btn")
+                            ) {
+                                Text("Revoca permesso")
+                            }
+                        }
+                    }
+                }
+            }
 
             latestReading?.let { latest ->
                 Surface(
@@ -163,7 +211,7 @@ fun SensorImportCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Ultima lettura: ${BolusCalculator.formatGlucose(latest.glucoseMgDl, glucoseUnit)} ${latest.trendArrow} (${latest.trendLabelIt()}) • ${
+                            text = "Ultima lettura storica: ${BolusCalculator.formatGlucose(latest.glucoseMgDl, glucoseUnit)} ${latest.trendArrow} • ${
                                 dateFmt.format(Date(latest.timestampMillis))
                             }",
                             style = MaterialTheme.typography.labelMedium,
@@ -178,6 +226,13 @@ fun SensorImportCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        lastImportedFile?.let { fileRec ->
+                            Text(
+                                text = "Ultimo file: ${fileRec.fileName} (${LibreViewDownloadHelper.formatFileSizeIt(fileRec.sizeBytes)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -186,7 +241,7 @@ fun SensorImportCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
+                FilledTonalButton(
                     onClick = onImportFileClick,
                     modifier = Modifier
                         .weight(1f)
@@ -194,7 +249,7 @@ fun SensorImportCard(
                 ) {
                     Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Importa CSV / JSON")
+                    Text("Scegli file CSV / JSON")
                 }
                 if (readingsCount > 0) {
                     OutlinedButton(

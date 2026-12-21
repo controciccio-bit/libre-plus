@@ -419,23 +419,6 @@ fun ScannerScreen(
                             }
                         }
 
-                        uiState.sensorReadings.firstOrNull()?.let { latestSensor ->
-                            com.example.ui.components.LatestSensorReadingStrip(
-                                reading = latestSensor,
-                                glucoseUnit = settings.glucoseUnit,
-                                onUseInCalculator = {
-                                    glucoseInput = when (settings.glucoseUnit) {
-                                        com.example.data.GlucoseUnit.MG_DL -> latestSensor.glucoseMgDl.toString()
-                                        com.example.data.GlucoseUnit.MMOL_L -> String.format(
-                                            Locale.US,
-                                            "%.1f",
-                                            BolusCalculator.mgDlToMmol(latestSensor.glucoseMgDl)
-                                        )
-                                    }
-                                }
-                            )
-                        }
-
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()

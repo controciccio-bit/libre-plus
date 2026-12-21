@@ -19,9 +19,13 @@ import com.example.data.ExtendedBolusPreset
 import com.example.data.ExtendedBolusPresets
 import com.example.data.ExtendedBolusSplit
 import com.example.data.FavoriteMeal
+import com.example.data.DiscoveredCsvCandidate
 import com.example.data.GlucoPulseBackupPayload
 import com.example.data.GlucoPulseRepository
 import com.example.data.GlucoseUnit
+import com.example.data.LastImportedSensorFile
+import com.example.data.LibreViewDownloadHelper
+import com.example.data.LibreViewScanOutcome
 import com.example.data.MealLogEntity
 import com.example.data.ParameterChangeCodec
 import com.example.data.ParameterChangeEntry
@@ -62,6 +66,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+sealed interface LibreViewFlowUiState {
+    data object Idle : LibreViewFlowUiState
+    data class ExplainFolderPermission(val openGuideAfterGrant: Boolean = true) : LibreViewFlowUiState
+    data object GuidedSteps : LibreViewFlowUiState
+    data object ScanningFolder : LibreViewFlowUiState
+    data object NoNewCsvFound : LibreViewFlowUiState
+    data class MultipleCandidatesFound(val candidates: List<DiscoveredCsvCandidate>) : LibreViewFlowUiState
+    data class AlreadyImportedNotice(val candidate: DiscoveredCsvCandidate) : LibreViewFlowUiState
+    data object PermissionRevokedOrDenied : LibreViewFlowUiState
+}
+
 sealed interface SensorImportUiState {
     data object Idle : SensorImportUiState
     data class Scanning(val linesRead: Int) : SensorImportUiState
@@ -70,7 +85,8 @@ sealed interface SensorImportUiState {
         val fileName: String,
         val preview: SensorImportPreview,
         val selectedPeriod: SensorImportPeriod,
-        val selectedLimit: Int
+        val selectedLimit: Int,
+        val candidateMetadata: DiscoveredCsvCandidate? = null
     ) : SensorImportUiState
     data class Importing(val linesRead: Int) : SensorImportUiState
     data class Error(val diagnostics: SensorImportDiagnostics) : SensorImportUiState
@@ -92,7 +108,11 @@ data class GlucoUiState(
     val lastAutoBackupMillis: Long = 0L,
     val sensorReadings: List<SensorReading> = emptyList(),
     val sensorMaxReadingsLimit: Int = SensorImportParser.DEFAULT_MAX_STORED_READINGS,
-    val sensorImportState: SensorImportUiState = SensorImportUiState.Idle
+    val sensorImportState: SensorImportUiState = SensorImportUiState.Idle,
+    val libreViewFolderUri: String? = null,
+    val libreViewFolderLabel: String? = null,
+    val libreViewLastImportedFile: LastImportedSensorFile? = null,
+    val libreViewFlowState: LibreViewFlowUiState = LibreViewFlowUiState.Idle
 )
 
 private sealed interface StreamSlice<out T> {
@@ -181,7 +201,11 @@ class MainViewModel(
 
     private val sensorReadingsStore = SensorReadingsStore(appContext, repository.preferences)
     private val _sensorImportState = MutableStateFlow<SensorImportUiState>(SensorImportUiState.Idle)
+    private val _libreViewFlowState = MutableStateFlow<LibreViewFlowUiState>(LibreViewFlowUiState.Idle)
     private var sensorImportJob: Job? = null
+    private var libreViewScanJob: Job? = null
+    private var pendingLibreViewResumeCheck: Boolean = false
+    private var lastLibreViewBrowserOpenedAtMillis: Long? = null
 
     private val sensorMaxReadingsLimitFlow: StateFlow<Int> =
         repository.preferences.sensorMaxReadingsLimitFlow.stateIn(
@@ -190,18 +214,57 @@ class MainViewModel(
             initialValue = SensorImportParser.DEFAULT_MAX_STORED_READINGS
         )
 
+    private val libreViewFolderUriFlow: StateFlow<String?> =
+        repository.preferences.libreViewTreeUriFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
+        )
+
+    private val libreViewFolderLabelFlow: StateFlow<String?> =
+        repository.preferences.libreViewTreeLabelFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
+        )
+
+    private val libreViewLastImportedFileFlow: StateFlow<LastImportedSensorFile?> =
+        repository.preferences.libreViewLastImportedFileFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
+        )
+
+    private data class LibreViewBundle(
+        val folderUri: String?,
+        val folderLabel: String?,
+        val lastImportedFile: LastImportedSensorFile?,
+        val flowState: LibreViewFlowUiState
+    )
+
+    private val libreViewBundleFlow = combine(
+        libreViewFolderUriFlow,
+        libreViewFolderLabelFlow,
+        libreViewLastImportedFileFlow,
+        _libreViewFlowState
+    ) { uri, label, lastFile, flowState ->
+        LibreViewBundle(uri, label, lastFile, flowState)
+    }
+
     private data class SensorBundle(
         val readings: List<SensorReading>,
         val maxLimit: Int,
-        val importState: SensorImportUiState
+        val importState: SensorImportUiState,
+        val libreView: LibreViewBundle
     )
 
     private val sensorBundleFlow = combine(
         sensorReadingsStore.readings,
         sensorMaxReadingsLimitFlow,
-        _sensorImportState
-    ) { readings, maxLimit, importState ->
-        SensorBundle(readings, maxLimit, importState)
+        _sensorImportState,
+        libreViewBundleFlow
+    ) { readings, maxLimit, importState, libreView ->
+        SensorBundle(readings, maxLimit, importState, libreView)
     }
 
     private data class LocalExtras(
@@ -271,7 +334,11 @@ class MainViewModel(
             lastAutoBackupMillis = extras.lastAutoBackupMillis,
             sensorReadings = extras.sensorBundle.readings,
             sensorMaxReadingsLimit = extras.sensorBundle.maxLimit,
-            sensorImportState = extras.sensorBundle.importState
+            sensorImportState = extras.sensorBundle.importState,
+            libreViewFolderUri = extras.sensorBundle.libreView.folderUri,
+            libreViewFolderLabel = extras.sensorBundle.libreView.folderLabel,
+            libreViewLastImportedFile = extras.sensorBundle.libreView.lastImportedFile,
+            libreViewFlowState = extras.sensorBundle.libreView.flowState
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1016,7 +1083,8 @@ class MainViewModel(
                 periodDays = periodDays,
                 settings = uiState.value.settings,
                 logs = uiState.value.mealLogs,
-                parameterHistory = uiState.value.parameterHistory
+                parameterHistory = uiState.value.parameterHistory,
+                sensorReadings = uiState.value.sensorReadings
             )
         }
 
@@ -1039,7 +1107,139 @@ class MainViewModel(
         }
     }
 
-    fun startSensorImportPreview(uri: Uri, fileName: String) {
+    fun onLibreViewDownloadClicked() {
+        val uriStr = libreViewFolderUriFlow.value
+        val hasPerm = !uriStr.isNullOrBlank() &&
+            LibreViewDownloadHelper.hasPersistedReadPermission(appContext, Uri.parse(uriStr))
+        if (hasPerm) {
+            _libreViewFlowState.value = LibreViewFlowUiState.GuidedSteps
+        } else {
+            if (!uriStr.isNullOrBlank()) {
+                viewModelScope.launch { repository.preferences.saveLibreViewFolder(null, null) }
+            }
+            _libreViewFlowState.value = LibreViewFlowUiState.ExplainFolderPermission(openGuideAfterGrant = true)
+        }
+    }
+
+    fun onLibreViewFolderSelected(uri: Uri?, openGuideAfterGrant: Boolean = true) {
+        if (uri == null) {
+            _libreViewFlowState.value = LibreViewFlowUiState.PermissionRevokedOrDenied
+            return
+        }
+        val label = LibreViewDownloadHelper.describeTreeUri(uri)
+        viewModelScope.launch {
+            repository.preferences.saveLibreViewFolder(uri.toString(), label)
+            _libreViewFlowState.value = if (openGuideAfterGrant) {
+                LibreViewFlowUiState.GuidedSteps
+            } else {
+                _snackbarMessage.value = "$label configurata per il rilevamento CSV."
+                LibreViewFlowUiState.Idle
+            }
+        }
+    }
+
+    fun onRevokeLibreViewFolderPermission(releasePermission: (Uri) -> Unit) {
+        val uriStr = libreViewFolderUriFlow.value
+        if (!uriStr.isNullOrBlank()) {
+            runCatching { releasePermission(Uri.parse(uriStr)) }
+        }
+        viewModelScope.launch {
+            repository.preferences.saveLibreViewFolder(null, null)
+            _snackbarMessage.value = "Permesso cartella Download revocato."
+        }
+    }
+
+    fun onOpenLibreViewInBrowser(): String {
+        lastLibreViewBrowserOpenedAtMillis = System.currentTimeMillis()
+        pendingLibreViewResumeCheck = true
+        _libreViewFlowState.value = LibreViewFlowUiState.Idle
+        return LibreViewDownloadHelper.LIBREVIEW_HOME_URL
+    }
+
+    fun onAppResumed() {
+        _exactAlarmDenied.value = !ReminderScheduler.canScheduleExactAlarms(appContext)
+        _isOnline.value = com.example.data.NetworkStatusHelper.isOnline(appContext)
+        if (pendingLibreViewResumeCheck) {
+            pendingLibreViewResumeCheck = false
+            scanLibreViewDownloadFolder()
+        }
+    }
+
+    fun onRecheckLibreViewFolder() {
+        scanLibreViewDownloadFolder()
+    }
+
+    private fun scanLibreViewDownloadFolder() {
+        val uriStr = libreViewFolderUriFlow.value
+        if (uriStr.isNullOrBlank()) {
+            _libreViewFlowState.value = LibreViewFlowUiState.PermissionRevokedOrDenied
+            return
+        }
+        val treeUri = Uri.parse(uriStr)
+        val openedAt = lastLibreViewBrowserOpenedAtMillis ?: (System.currentTimeMillis() - 15 * 60_000L)
+        val lastImported = libreViewLastImportedFileFlow.value
+
+        libreViewScanJob?.cancel()
+        _libreViewFlowState.value = LibreViewFlowUiState.ScanningFolder
+        libreViewScanJob = viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                LibreViewDownloadHelper.scanDownloadTree(
+                    context = appContext,
+                    treeUri = treeUri,
+                    browserOpenedAtMillis = openedAt,
+                    lastImported = lastImported
+                )
+            }
+            when (outcome) {
+                LibreViewScanOutcome.FolderNotConfigured,
+                LibreViewScanOutcome.PermissionRevoked -> {
+                    repository.preferences.saveLibreViewFolder(null, null)
+                    _libreViewFlowState.value = LibreViewFlowUiState.PermissionRevokedOrDenied
+                }
+                LibreViewScanOutcome.NoNewCsvFound -> {
+                    _libreViewFlowState.value = LibreViewFlowUiState.NoNewCsvFound
+                }
+                is LibreViewScanOutcome.SingleCandidate -> {
+                    if (outcome.isAlreadyImportedFile) {
+                        _libreViewFlowState.value = LibreViewFlowUiState.AlreadyImportedNotice(outcome.candidate)
+                    } else {
+                        _libreViewFlowState.value = LibreViewFlowUiState.Idle
+                        onSelectLibreViewCandidate(outcome.candidate)
+                    }
+                }
+                is LibreViewScanOutcome.MultipleCandidates -> {
+                    _libreViewFlowState.value = LibreViewFlowUiState.MultipleCandidatesFound(outcome.candidates)
+                }
+            }
+        }
+    }
+
+    fun onSelectLibreViewCandidate(candidate: DiscoveredCsvCandidate) {
+        _libreViewFlowState.value = LibreViewFlowUiState.Idle
+        startSensorImportPreview(
+            uri = Uri.parse(candidate.uriString),
+            fileName = candidate.displayName,
+            defaultPeriodOverride = SensorImportPeriod.LAST_14_DAYS,
+            candidateMetadata = candidate
+        )
+    }
+
+    fun cancelLibreViewScan() {
+        libreViewScanJob?.cancel()
+        libreViewScanJob = null
+        _libreViewFlowState.value = LibreViewFlowUiState.Idle
+    }
+
+    fun dismissLibreViewFlow() {
+        _libreViewFlowState.value = LibreViewFlowUiState.Idle
+    }
+
+    fun startSensorImportPreview(
+        uri: Uri,
+        fileName: String,
+        defaultPeriodOverride: SensorImportPeriod? = null,
+        candidateMetadata: DiscoveredCsvCandidate? = null
+    ) {
         sensorImportJob?.cancel()
         _sensorImportState.value = SensorImportUiState.Scanning(linesRead = 0)
         sensorImportJob = viewModelScope.launch {
@@ -1069,7 +1269,7 @@ class MainViewModel(
 
             result.onSuccess { preview ->
                 val defaultLimit = sensorMaxReadingsLimitFlow.value
-                val defaultPeriod = when {
+                val defaultPeriod = defaultPeriodOverride ?: when {
                     preview.countLast14Days > 0 && preview.validCountTotal > defaultLimit ->
                         SensorImportPeriod.LAST_90_DAYS.takeIf { preview.countLast90Days > 0 } ?: SensorImportPeriod.LAST_14_DAYS
                     else -> SensorImportPeriod.ALL
@@ -1079,7 +1279,8 @@ class MainViewModel(
                     fileName = fileName,
                     preview = preview,
                     selectedPeriod = defaultPeriod,
-                    selectedLimit = defaultLimit
+                    selectedLimit = defaultLimit,
+                    candidateMetadata = candidateMetadata
                 )
             }.onFailure { err ->
                 if (err is CancellationException) {
@@ -1152,21 +1353,45 @@ class MainViewModel(
 
             result.onSuccess { importRes ->
                 repository.preferences.saveSensorMaxReadingsLimit(limit)
-                sensorReadingsStore.saveReadings(importRes.readings, limit)
+                val existing = sensorReadingsStore.readings.value
+                val mergeRes = SensorImportParser.mergeReadingsByTimestamp(
+                    existing = existing,
+                    incoming = importRes.readings,
+                    maxReadings = limit
+                )
+                sensorReadingsStore.saveReadings(mergeRes.readings, limit)
+                ready.candidateMetadata?.let { meta ->
+                    repository.preferences.saveLibreViewLastImportedFile(
+                        LastImportedSensorFile(
+                            fileName = meta.displayName,
+                            sizeBytes = meta.sizeBytes,
+                            lastModifiedMillis = meta.lastModifiedMillis,
+                            importedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
                 _sensorImportState.value = SensorImportUiState.Idle
                 val numFmt = NumberFormat.getIntegerInstance(Locale.ITALY)
                 val msg = buildString {
-                    append("Importate ${numFmt.format(importRes.readings.size)} letture (${period.labelIt})")
-                    if (importRes.convertedFromMmol) {
-                        append(" • convertite da mmol/L (× 18,018)")
+                    if (mergeRes.newlyAddedCount == 0 && mergeRes.alreadyPresentCount > 0) {
+                        append("Nessuna nuova lettura aggiunta: tutte le ${numFmt.format(mergeRes.alreadyPresentCount)} letture erano già presenti (nessun duplicato).")
+                    } else {
+                        append("Importate ${numFmt.format(mergeRes.newlyAddedCount)} nuove letture (${period.labelIt})")
+                        if (mergeRes.alreadyPresentCount > 0) {
+                            append(" • ${numFmt.format(mergeRes.alreadyPresentCount)} già presenti ignorate")
+                        }
+                        if (importRes.convertedFromMmol) {
+                            append(" • convertite da mmol/L (× 18,018)")
+                        }
+                        val totalTrimmed = importRes.diagnostics.trimmedByLimitRows + mergeRes.trimmedCount
+                        if (totalTrimmed > 0) {
+                            append(" • limitate alle ${numFmt.format(limit)} più recenti")
+                        }
+                        if (importRes.diagnostics.duplicateTimestamps > 0) {
+                            append(" • ${numFmt.format(importRes.diagnostics.duplicateTimestamps)} duplicati nel file uniti")
+                        }
+                        append(".")
                     }
-                    if (importRes.diagnostics.trimmedByLimitRows > 0) {
-                        append(" • limitate alle ${numFmt.format(limit)} più recenti (${numFmt.format(importRes.diagnostics.trimmedByLimitRows)} escluse)")
-                    }
-                    if (importRes.diagnostics.duplicateTimestamps > 0) {
-                        append(" • ${numFmt.format(importRes.diagnostics.duplicateTimestamps)} duplicati saltati")
-                    }
-                    append(".")
                 }
                 _snackbarMessage.value = msg
             }.onFailure { err ->

@@ -124,6 +124,26 @@ data class SensorImportResult(
     val convertedFromMmol: Boolean
 )
 
+data class SensorMergeResult(
+    val readings: List<SensorReading>,
+    val newlyAddedCount: Int,
+    val alreadyPresentCount: Int,
+    val updatedCount: Int,
+    val trimmedCount: Int
+)
+
+data class HistoricalSensorSummary(
+    val count: Int,
+    val averageMgDl: Int,
+    val minMgDl: Int,
+    val maxMgDl: Int,
+    val timeInRangePercent: Int,
+    val belowRangePercent: Int,
+    val aboveRangePercent: Int,
+    val firstTimestampMillis: Long,
+    val lastTimestampMillis: Long
+)
+
 object SensorImportParser {
     const val DEFAULT_MAX_STORED_READINGS = 5_000
     const val MAX_CONFIGURABLE_READINGS = 50_000
@@ -758,6 +778,114 @@ object SensorImportParser {
             firstTimestampMillis = desc.lastOrNull()?.timestampMillis,
             lastTimestampMillis = desc.firstOrNull()?.timestampMillis,
             convertedFromMmol = convertedFromMmol
+        )
+    }
+
+    fun isValidCsvHeaderSample(lines: List<String>): Boolean {
+        var idx = 0
+        for (raw in lines) {
+            idx++
+            val cleaned = stripBomAndCr(raw)
+            if (cleaned.isBlank()) continue
+            if (tryParseCsvHeader(cleaned, idx) != null) return true
+        }
+        return false
+    }
+
+    fun mergeReadingsByTimestamp(
+        existing: List<SensorReading>,
+        incoming: List<SensorReading>,
+        maxReadings: Int = DEFAULT_MAX_STORED_READINGS
+    ): SensorMergeResult {
+        val safeMax = maxReadings.coerceIn(1, MAX_CONFIGURABLE_READINGS)
+        val merged = TreeMap<Long, SensorReading>()
+        for (r in existing) {
+            merged[r.timestampMillis] = r
+        }
+        var newlyAdded = 0
+        var alreadyPresent = 0
+        var updated = 0
+        for (r in incoming) {
+            val prev = merged[r.timestampMillis]
+            if (prev == null) {
+                merged[r.timestampMillis] = r
+                newlyAdded++
+            } else if (prev.glucoseMgDl == r.glucoseMgDl && (prev.trendArrow == r.trendArrow || r.trendArrow.isBlank())) {
+                alreadyPresent++
+            } else {
+                val chosenArrow = r.trendArrow.ifBlank { prev.trendArrow }
+                merged[r.timestampMillis] = r.copy(trendArrow = chosenArrow)
+                updated++
+            }
+        }
+        var trimmed = 0
+        while (merged.size > safeMax) {
+            merged.pollFirstEntry()
+            trimmed++
+        }
+        val desc = merged.values.toList().sortedByDescending { it.timestampMillis }
+        return SensorMergeResult(
+            readings = desc,
+            newlyAddedCount = newlyAdded,
+            alreadyPresentCount = alreadyPresent,
+            updatedCount = updated,
+            trimmedCount = trimmed
+        )
+    }
+
+    fun buildHistoricalSummary(
+        readings: List<SensorReading>,
+        periodDays: Int? = null,
+        referenceNowMillis: Long? = null
+    ): HistoricalSensorSummary? {
+        if (readings.isEmpty()) return null
+        val maxTs = readings.maxOf { it.timestampMillis }
+        val filtered = if (periodDays != null) {
+            val anchor = referenceNowMillis?.let { chooseAnchorMillis(maxTs, it) } ?: maxTs
+            val cutoff = computePeriodCutoffMillis(anchor, periodDays)
+            readings.filter { it.timestampMillis >= cutoff }
+        } else {
+            readings
+        }
+        if (filtered.isEmpty()) return null
+
+        var sum = 0L
+        var minVal = Int.MAX_VALUE
+        var maxVal = Int.MIN_VALUE
+        var inRange = 0
+        var below = 0
+        var above = 0
+        var firstTs = Long.MAX_VALUE
+        var lastTs = Long.MIN_VALUE
+
+        for (r in filtered) {
+            val g = r.glucoseMgDl
+            sum += g
+            if (g < minVal) minVal = g
+            if (g > maxVal) maxVal = g
+            when {
+                g < 70 -> below++
+                g > 180 -> above++
+                else -> inRange++
+            }
+            if (r.timestampMillis < firstTs) firstTs = r.timestampMillis
+            if (r.timestampMillis > lastTs) lastTs = r.timestampMillis
+        }
+
+        val count = filtered.size
+        val tirPct = ((inRange * 100.0) / count).roundToInt()
+        val belowPct = ((below * 100.0) / count).roundToInt()
+        val abovePct = (100 - tirPct - belowPct).coerceAtLeast(0)
+        return HistoricalSensorSummary(
+            count = count,
+            averageMgDl = (sum.toDouble() / count).roundToInt(),
+            minMgDl = minVal,
+            maxMgDl = maxVal,
+            timeInRangePercent = tirPct,
+            belowRangePercent = belowPct,
+            aboveRangePercent = abovePct,
+            firstTimestampMillis = firstTs,
+            lastTimestampMillis = lastTs
         )
     }
 
