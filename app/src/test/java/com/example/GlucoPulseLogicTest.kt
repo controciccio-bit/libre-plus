@@ -3,16 +3,30 @@ package com.example
 import com.example.ai.AiConnectionSource
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.data.ActiveInsulinCalculator
+import com.example.data.AntiStackingEvaluator
+import com.example.data.AutoBackupCodec
 import com.example.data.BackupManager
 import com.example.data.BolusCalculator
 import com.example.data.BolusDeliveryMode
 import com.example.data.CarbRatioSchedule
+import com.example.data.OutcomeComparisonHelper
+import com.example.data.ParameterChangeCodec
+import com.example.data.ParameterChangeTracker
+import com.example.data.PdfReportTextBuilder
+import com.example.data.SensorImportParser
+import com.example.data.HypoEventHelper
+import com.example.data.StructuredMealNote
 import com.example.data.DiaryCsvExporter
 import com.example.data.DiaryTimestampHelper
 import com.example.data.DoseCategory
 import com.example.data.ExtendedBolusCalculator
 import com.example.data.ExtendedBolusPreset
+import com.example.data.FavoriteMeal
+import com.example.data.FavoriteMealsCodec
 import com.example.data.FirestoreCarbRatioSchedule
+import com.example.data.OpenFoodFactsClient
+import com.example.data.StructuredNoteStatsCalculator
+import com.example.widget.WidgetSummaryFormatter
 import com.example.data.FirestoreMealLog
 import com.example.data.FirestoreTherapySettings
 import com.example.data.GlucoseUnit
@@ -20,6 +34,8 @@ import com.example.data.GlycemicCurveEstimator
 import com.example.data.MealHistoryMatcher
 import com.example.data.MealLogEntity
 import com.example.data.PenRoundingStep
+import com.example.data.ReminderRescheduleAction
+import com.example.data.ReminderReschedulePlanner
 import com.example.data.SecondPartAction
 import com.example.data.SecondPartOutcomeHelper
 import com.example.data.SecondPartStatus
@@ -619,5 +635,465 @@ class GlucoPulseLogicTest {
 
         assertNull(settings.resolveActiveScheduleForTimestamp(tsAt(18, 0), romeTz))
         assertEquals(10.0, settings.resolveCarbRatioForTimestamp(tsAt(18, 0), romeTz), 0.001)
+    }
+
+    @Test
+    fun reminderReschedulePlanner_handlesFutureOverdueUnder2hOver2hAndGlucose2h() {
+        val now = 1_700_000_000_000L
+        val futureEntry = MealLogEntity(
+            id = 1L,
+            cloudId = "future_1",
+            title = "Pizza futura",
+            insulinUnits = 8.0,
+            extendedUnits = 4.0,
+            immediateUnits = 4.0,
+            isExtendedBolus = true,
+            extendedDurationHours = 2,
+            secondPartScheduledAtMillis = now + 45 * 60_000L,
+            secondPartStatus = SecondPartStatus.PENDING,
+            deliveryModeUsed = BolusDeliveryMode.PEN,
+            timestampMillis = now - 30 * 60_000L,
+            twoHourReminderScheduled = true
+        )
+        val overdueUnder2h = MealLogEntity(
+            id = 2L,
+            cloudId = "overdue_1",
+            title = "Pizza scaduta <2h",
+            insulinUnits = 6.0,
+            extendedUnits = 3.0,
+            immediateUnits = 3.0,
+            isExtendedBolus = true,
+            extendedDurationHours = 2,
+            secondPartScheduledAtMillis = now - 50 * 60_000L,
+            secondPartStatus = SecondPartStatus.PENDING,
+            deliveryModeUsed = BolusDeliveryMode.PEN,
+            timestampMillis = now - 170 * 60_000L,
+            twoHourReminderScheduled = true
+        )
+        val overdueOver2h = MealLogEntity(
+            id = 3L,
+            cloudId = "overdue_2",
+            title = "Pizza scaduta >2h",
+            insulinUnits = 6.0,
+            extendedUnits = 3.0,
+            immediateUnits = 3.0,
+            isExtendedBolus = true,
+            extendedDurationHours = 2,
+            secondPartScheduledAtMillis = now - 130 * 60_000L,
+            secondPartStatus = SecondPartStatus.SNOOZED,
+            deliveryModeUsed = BolusDeliveryMode.PEN,
+            timestampMillis = now - 250 * 60_000L
+        )
+        val alreadyDone = overdueUnder2h.copy(id = 4L, cloudId = "done_1", secondPartStatus = SecondPartStatus.DONE)
+
+        val actions = ReminderReschedulePlanner.plan(
+            listOf(futureEntry, overdueUnder2h, overdueOver2h, alreadyDone),
+            now
+        )
+
+        assertTrue(actions.any { it is ReminderRescheduleAction.ScheduleSecondPart && it.entry.cloudId == "future_1" })
+        assertTrue(actions.any { it is ReminderRescheduleAction.ScheduleGlucose2h && it.entry.cloudId == "future_1" })
+        assertTrue(actions.any { it is ReminderRescheduleAction.NotifyOverdueUnder2h && it.entry.cloudId == "overdue_1" })
+        assertTrue(actions.any { it is ReminderRescheduleAction.MarkExpiredOver2h && it.entry.cloudId == "overdue_2" })
+        assertFalse(actions.any { it is ReminderRescheduleAction.NotifyOverdueUnder2h && it.entry.cloudId == "done_1" })
+    }
+
+    @Test
+    fun reminderReschedulePlanner_repeatsEvery30MinOnlyWhilePendingUnder2h() {
+        val scheduled = 1_700_000_000_000L
+        val pending = MealLogEntity(
+            id = 1L,
+            title = "Cena",
+            insulinUnits = 8.0,
+            immediateUnits = 4.0,
+            extendedUnits = 4.0,
+            isExtendedBolus = true,
+            extendedDurationHours = 2,
+            secondPartScheduledAtMillis = scheduled,
+            secondPartStatus = SecondPartStatus.PENDING,
+            deliveryModeUsed = BolusDeliveryMode.PEN
+        )
+        assertTrue(ReminderReschedulePlanner.shouldRepeatSecondPart(pending, scheduled + 30 * 60_000L))
+        assertTrue(ReminderReschedulePlanner.shouldRepeatSecondPart(pending, scheduled + 119 * 60_000L))
+        assertFalse(ReminderReschedulePlanner.shouldRepeatSecondPart(pending, scheduled + 120 * 60_000L))
+        assertFalse(ReminderReschedulePlanner.shouldRepeatSecondPart(pending.copy(secondPartStatus = SecondPartStatus.DONE), scheduled + 30 * 60_000L))
+        assertFalse(ReminderReschedulePlanner.shouldRepeatSecondPart(pending.copy(secondPartStatus = SecondPartStatus.SKIPPED), scheduled + 30 * 60_000L))
+        assertFalse(ReminderReschedulePlanner.shouldRepeatSecondPart(pending.copy(secondPartStatus = SecondPartStatus.EXPIRED), scheduled + 30 * 60_000L))
+    }
+
+    @Test
+    fun activeInsulinCalculator_penProgrammedExcludedAndExpiredNeverActive() {
+        val now = 1_700_000_000_000L
+        val penPending = MealLogEntity(
+            id = 1L,
+            title = "Pizza",
+            insulinUnits = 10.0,
+            immediateUnits = 6.0,
+            extendedUnits = 4.0,
+            isExtendedBolus = true,
+            extendedDurationHours = 2,
+            timestampMillis = now - 60 * 60_000L,
+            secondPartStatus = SecondPartStatus.PENDING,
+            deliveryModeUsed = BolusDeliveryMode.PEN
+        )
+        val summaryPending = ActiveInsulinCalculator.calculateSummary(listOf(penPending), now, 4)
+        assertEquals(0.0, summaryPending.extendedActiveUnits, 0.001)
+        assertEquals(4.0, summaryPending.programmedExtendedUnits, 0.001)
+        assertEquals(1, summaryPending.programmedExtendedCount)
+
+        val penExpired = SecondPartOutcomeHelper.markExpired(penPending, now)
+        assertEquals(SecondPartStatus.EXPIRED, penExpired.secondPartStatus)
+        val summaryExpired = ActiveInsulinCalculator.calculateSummary(listOf(penExpired), now, 4)
+        assertEquals(0.0, summaryExpired.extendedActiveUnits, 0.001)
+        assertEquals(0.0, summaryExpired.programmedExtendedUnits, 0.001)
+        assertEquals(0, summaryExpired.programmedExtendedCount)
+
+        // Idempotency and DONE safety
+        val doneEntry = penPending.copy(secondPartStatus = SecondPartStatus.DONE, secondPartActionAtMillis = now - 10 * 60_000L)
+        assertEquals(SecondPartStatus.DONE, SecondPartOutcomeHelper.markExpired(doneEntry, now).secondPartStatus)
+    }
+
+    @Test
+    fun parseMealAnalysisJson_rejectsInvalidOrIncompleteOutput() {
+        val missingTitle = """{"totalCarbsGrams": 50, "mealUnits": 5.0, "suggestedUnits": 5.0}"""
+        val missingCarbs = """{"mealTitle": "Pasta", "mealUnits": 5.0, "suggestedUnits": 5.0}"""
+        val invalidUnits = """{"mealTitle": "Pasta", "totalCarbsGrams": 50, "mealUnits": -2.0, "suggestedUnits": 5.0}"""
+
+        listOf("not-json", missingTitle, missingCarbs, invalidUnits).forEach { bad ->
+            val err = runCatching {
+                FoodInsulinAiAdvisor.parseMealAnalysisJson(
+                    rawJson = bad,
+                    baselineMgDl = 110,
+                    usedDefaultBaseline = true,
+                    currentGlucoseMgDl = null,
+                    effectiveTargetMgDl = 110
+                )
+            }.exceptionOrNull()
+            assertNotNull("Expected rejection for: $bad", err)
+            assertEquals(FoodInsulinAiAdvisor.UNAVAILABLE_AI_MESSAGE, err?.message)
+        }
+    }
+
+    @Test
+    fun antiStackingEvaluator_warnsOnlyForCorrectionAboveThreshold() {
+        val now = 1_700_000_000_000L
+        val activeBolus = MealLogEntity(
+            id = 1L,
+            title = "Pranzo",
+            insulinUnits = 4.0,
+            category = DoseCategory.MEAL_BOLUS,
+            timestampMillis = now - 30 * 60_000L
+        )
+        val summary = ActiveInsulinCalculator.calculateSummary(listOf(activeBolus), now, 4)
+        assertTrue(summary.totalActiveUnits > 1.5)
+
+        val warning = AntiStackingEvaluator.evaluate(summary, thresholdUnits = 1.5, isCorrection = true)
+        assertNotNull(warning)
+        assertEquals(1.5, warning!!.thresholdUnits, 0.001)
+        assertEquals(summary.totalActiveUnits, warning.activeIobUnits, 0.001)
+        assertTrue(warning.remainingMinutes > 0L)
+
+        // Not a correction -> no warning
+        assertNull(AntiStackingEvaluator.evaluate(summary, thresholdUnits = 1.5, isCorrection = false))
+        // Threshold higher than active IOB -> no warning
+        assertNull(AntiStackingEvaluator.evaluate(summary, thresholdUnits = 6.0, isCorrection = true))
+    }
+
+    @Test
+    fun hypoEventHelper_validatesAndBackupCsvIncludeHypoFields() {
+        assertTrue(HypoEventHelper.isValidHypoEntry(58, 15))
+        assertTrue(HypoEventHelper.isValidHypoEntry(62, null))
+        assertFalse(HypoEventHelper.isValidHypoEntry(null, 15))
+        assertFalse(HypoEventHelper.isValidHypoEntry(10, 15))
+        assertFalse(HypoEventHelper.isValidHypoEntry(62, 300))
+
+        val now = 1_700_000_000_000L
+        val hypoLog = MealLogEntity(
+            id = 5L,
+            cloudId = "hypo_1",
+            title = "Episodio ipoglicemia",
+            estimatedCarbsGrams = 15,
+            insulinUnits = 0.0,
+            category = DoseCategory.MEAL_BOLUS,
+            glucoseMgDl = 58,
+            timestampMillis = now,
+            isHypoEvent = true,
+            hypoTreatmentFood = "Succo di frutta",
+            hypoTreatmentCarbsGrams = 15,
+            hypoRecheckGlucoseMgDl = 94,
+            hypoRecheckAtMillis = now + 15 * 60_000L,
+            hypoRecheckReminderScheduled = true,
+            structuredNotes = StructuredMealNote.serialize(setOf(StructuredMealNote.SPORT)),
+            predictedGlucose2hMgDl = 128
+        )
+
+        val settings = TherapySettings(antiStackingIobThresholdUnits = 2.0)
+        val json = BackupManager.exportBackupJson(settings, listOf(hypoLog), now)
+        val parsed = BackupManager.parseAndValidateBackup(json).getOrThrow()
+        assertEquals(2.0, parsed.settings.antiStackingIobThresholdUnits, 0.001)
+
+        val restored = parsed.mealLogs.first()
+        assertTrue(restored.isHypoEvent)
+        assertEquals("Succo di frutta", restored.hypoTreatmentFood)
+        assertEquals(15, restored.hypoTreatmentCarbsGrams)
+        assertEquals(94, restored.hypoRecheckGlucoseMgDl)
+        assertEquals("SPORT", restored.structuredNotes)
+        assertEquals(128, restored.predictedGlucose2hMgDl)
+
+        val csv = DiaryCsvExporter.buildCsv(listOf(hypoLog))
+        assertTrue(csv.contains("evento_ipo,correzione_ipo,cho_ipo_g,glicemia_ricontrollo_15m_mgdl"))
+        assertTrue(csv.contains(",si,Succo di frutta,15,94,"))
+        assertTrue(csv.contains(",SPORT,"))
+    }
+
+    @Test
+    fun structuredMealNotes_parseAndSerializeSafely() {
+        val parsed = StructuredMealNote.parse(" sport, ALCOL , invalid , malattia ")
+        assertEquals(setOf(StructuredMealNote.SPORT, StructuredMealNote.ALCOL, StructuredMealNote.MALATTIA), parsed)
+        assertEquals("SPORT,ALCOL,MALATTIA", StructuredMealNote.serialize(parsed))
+        assertTrue(StructuredMealNote.parse("").isEmpty())
+        assertEquals("", StructuredMealNote.serialize(emptySet()))
+    }
+
+    @Test
+    fun favoriteMealsCodec_roundTripsAndBackupIncludesFavorites() {
+        val favorites = listOf(
+            FavoriteMeal("f1", "Colazione solita", 45, defaultExtendedEnabled = false),
+            FavoriteMeal("f2", "Pizza serale", 90, defaultExtendedEnabled = true, immediatePercent = 50, durationHours = 3)
+        )
+        val encoded = FavoriteMealsCodec.encode(favorites)
+        val decoded = FavoriteMealsCodec.decode(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("Pizza serale", decoded[1].name)
+        assertTrue(decoded[1].defaultExtendedEnabled)
+        assertEquals(50, decoded[1].immediatePercent)
+        assertEquals(3, decoded[1].durationHours)
+
+        val backupJson = BackupManager.exportBackupJson(
+            settings = TherapySettings(),
+            logs = emptyList(),
+            exportedAtMillis = 1_700_000_000_000L,
+            favoriteMeals = favorites
+        )
+        val parsed = BackupManager.parseAndValidateBackup(backupJson).getOrThrow()
+        assertEquals(2, parsed.favoriteMeals.size)
+        assertEquals(45, parsed.favoriteMeals.first().carbsGrams)
+    }
+
+    @Test
+    fun openFoodFactsParser_parsesValidProductCalculatesPortionAndRejectsNotFound() {
+        val validJson = """
+            {
+              "status": 1,
+              "product": {
+                "product_name": "Pasta di semola",
+                "serving_size": "80 g",
+                "nutriments": { "carbohydrates_100g": 72.5 }
+              }
+            }
+        """.trimIndent()
+        val prod = OpenFoodFactsClient.parseProductJson("8076800195057", validJson).getOrThrow()
+        assertEquals("Pasta di semola", prod.productName)
+        assertEquals(72.5, prod.carbsPer100g, 0.001)
+        assertEquals(58, OpenFoodFactsClient.carbsForPortion(prod.carbsPer100g, 80.0))
+
+        val notFoundJson = """{"status": 0, "status_verbose": "product not found"}"""
+        val err = OpenFoodFactsClient.parseProductJson("0000000000000", notFoundJson).exceptionOrNull()
+        assertNotNull(err)
+        assertEquals(OpenFoodFactsClient.NOT_FOUND_MESSAGE, err?.message)
+
+        assertTrue(OpenFoodFactsClient.parseProductJson("123", validJson).isFailure)
+    }
+
+    @Test
+    fun widgetSummaryFormatter_formatsIobAndNextSecondPart() {
+        val now = 1_700_000_000_000L
+        val log = MealLogEntity(
+            id = 1L,
+            title = "Pizza",
+            insulinUnits = 8.0,
+            immediateUnits = 4.0,
+            extendedUnits = 4.0,
+            isExtendedBolus = true,
+            extendedDurationHours = 2,
+            secondPartScheduledAtMillis = now + 90 * 60_000L,
+            secondPartStatus = SecondPartStatus.PENDING,
+            deliveryModeUsed = BolusDeliveryMode.PEN,
+            timestampMillis = now - 30 * 60_000L
+        )
+        val data = WidgetSummaryFormatter.build(
+            logs = listOf(log),
+            nowMillis = now,
+            durationHours = 4,
+            timeFormatter = { "21:30" }
+        )
+        assertTrue(data.iobText.endsWith(" U"))
+        assertEquals("2ª parte: 4.0 U alle 21:30", data.nextSecondPartText)
+        assertEquals("Agg. 21:30", data.updatedAtText)
+
+        val empty = WidgetSummaryFormatter.build(emptyList(), now, 4) { "21:30" }
+        assertEquals("0.0 U", empty.iobText)
+        assertEquals("Nessuna 2ª parte programmata", empty.nextSecondPartText)
+    }
+
+    @Test
+    fun structuredNoteStatsCalculator_computesObservationalAverages() {
+        val logs = listOf(
+            MealLogEntity(id = 1L, title = "Corsa + cena", category = DoseCategory.MEAL_BOLUS, postMealGlucose2hMgDl = 110, structuredNotes = "SPORT"),
+            MealLogEntity(id = 2L, title = "Palestra + pranzo", category = DoseCategory.MEAL_BOLUS, postMealGlucose2hMgDl = 130, structuredNotes = "SPORT"),
+            MealLogEntity(id = 3L, title = "Febbre", category = DoseCategory.MEAL_BOLUS, postMealGlucose2hMgDl = 190, structuredNotes = "MALATTIA"),
+            MealLogEntity(id = 4L, title = "Normale", category = DoseCategory.MEAL_BOLUS, postMealGlucose2hMgDl = 140, structuredNotes = "")
+        )
+        val stats = StructuredNoteStatsCalculator.calculate(logs)
+        assertTrue(stats.hasAnyTaggedData)
+        assertEquals(140, stats.baselineAverage2hGlucoseMgDl)
+        val sport = stats.items.first { it.note == StructuredMealNote.SPORT }
+        assertEquals(2, sport.totalEntries)
+        assertEquals(120, sport.average2hGlucoseMgDl)
+        val malattia = stats.items.first { it.note == StructuredMealNote.MALATTIA }
+        assertEquals(190, malattia.average2hGlucoseMgDl)
+        val alcol = stats.items.first { it.note == StructuredMealNote.ALCOL }
+        assertEquals(0, alcol.totalEntries)
+        assertNull(alcol.average2hGlucoseMgDl)
+    }
+
+    @Test
+    fun outcomeComparisonHelper_computesDeltaAndFormatsHistoricalObservation() {
+        val entry = MealLogEntity(
+            id = 1L,
+            title = "Pizza margherita",
+            estimatedCarbsGrams = 90,
+            insulinUnits = 10.0,
+            isExtendedBolus = true,
+            immediatePercent = 50,
+            immediateUnits = 5.0,
+            extendedUnits = 5.0,
+            extendedDurationHours = 3,
+            postMealGlucose2hMgDl = 148,
+            predictedGlucose2hMgDl = 135
+        )
+        val delta = OutcomeComparisonHelper.computeDelta(entry)
+        assertNotNull(delta)
+        assertEquals(13, delta!!.deltaMgDl)
+        assertEquals("prev. 135 mg/dL (+13)", delta.formatShort(GlucoseUnit.MG_DL))
+
+        val item = com.example.data.SimilarMealHistoryItem(
+            entry = entry,
+            postMealGlucoseMgDl = 148,
+            minutesAfterMeal = 125,
+            similarityScore = 0.8
+        )
+        val obs = OutcomeComparisonHelper.formatHistoricalObservation(item, GlucoseUnit.MG_DL)
+        assertTrue(obs.contains("50%/50% (3h)"))
+        assertTrue(obs.contains("148 mg/dL"))
+        assertTrue(obs.contains("+13"))
+    }
+
+    @Test
+    fun parameterChangeTracker_diffsAndCodecRoundTrips() {
+        val oldSettings = TherapySettings(carbRatioGramsPerUnit = 10.0, targetGlucoseMgDl = 110, antiStackingIobThresholdUnits = 1.5)
+        val newSettings = oldSettings.copy(carbRatioGramsPerUnit = 8.5, targetGlucoseMgDl = 105, useInsulinPump = true)
+        val diff = ParameterChangeTracker.diff(oldSettings, newSettings, 1_700_000_000_000L)
+        assertEquals(3, diff.size)
+        assertTrue(diff.any { it.parameterName == "Rapporto I:C" && it.oldValue == "1:10g" && it.newValue == "1:8.5g" })
+        assertTrue(diff.any { it.parameterName == "Modalità erogazione" })
+
+        val encoded = ParameterChangeCodec.encode(diff)
+        val decoded = ParameterChangeCodec.decode(encoded)
+        assertEquals(3, decoded.size)
+    }
+
+    @Test
+    fun autoBackupCodec_verifiesSha256AndRejectsTampering() {
+        val payloadJson = BackupManager.exportBackupJson(TherapySettings(), emptyList(), 1_700_000_000_000L)
+        val wrapped = AutoBackupCodec.wrapWithChecksum(payloadJson, 1_700_000_000_123L)
+        assertEquals(1_700_000_000_123L, AutoBackupCodec.extractTimestamp(wrapped))
+
+        val ok = AutoBackupCodec.parseAndVerify(wrapped)
+        assertTrue(ok.isSuccess)
+
+        val tampered = wrapped.replace("GlucoPulse", "TamperedApp")
+        assertTrue(AutoBackupCodec.parseAndVerify(tampered).isFailure)
+    }
+
+    @Test
+    fun pdfReportTextBuilder_includesPeriodSummaryParametersHistoryAndEntries() {
+        val now = 1_700_000_000_000L
+        val settings = TherapySettings(carbRatioGramsPerUnit = 9.0, targetGlucoseMgDl = 105)
+        val history = ParameterChangeTracker.diff(TherapySettings(), settings, now - 86_400_000L)
+        val logs = listOf(
+            MealLogEntity(
+                id = 1L,
+                title = "Pizza serale",
+                estimatedCarbsGrams = 90,
+                insulinUnits = 10.0,
+                category = DoseCategory.MEAL_BOLUS,
+                timestampMillis = now - 3_600_000L,
+                isExtendedBolus = true,
+                immediatePercent = 50,
+                immediateUnits = 5.0,
+                extendedUnits = 5.0,
+                extendedDurationHours = 3,
+                secondPartStatus = SecondPartStatus.DONE,
+                postMealGlucose2hMgDl = 142,
+                predictedGlucose2hMgDl = 136,
+                structuredNotes = "SPORT"
+            ),
+            MealLogEntity(
+                id = 2L,
+                title = "Ipoglicemia",
+                estimatedCarbsGrams = 15,
+                insulinUnits = 0.0,
+                category = DoseCategory.MEAL_ONLY,
+                glucoseMgDl = 60,
+                timestampMillis = now - 7_200_000L,
+                isHypoEvent = true,
+                hypoTreatmentFood = "Succo",
+                hypoTreatmentCarbsGrams = 15,
+                hypoRecheckGlucoseMgDl = 95
+            )
+        )
+        val lines = PdfReportTextBuilder.buildLines(30, settings, logs, history, now)
+        val text = lines.joinToString("\n")
+        assertTrue(text.contains("REPORT PERSONALE PER IL DIABETOLOGO"))
+        assertTrue(text.contains("STORICO MODIFICHE PARAMETRI"))
+        assertTrue(text.contains("Pizza serale"))
+        assertTrue(text.contains("IPO (Succo, 15g CHO"))
+        assertTrue(text.contains("Note: Sport"))
+    }
+
+    @Test
+    fun sensorImportParser_parsesCsvLibreCsvJsonAndRejectsInvalid() {
+        val csv = """
+            timestamp,glucose_mgdl,trend
+            2026-12-20 12:00,110,→
+            2026-12-20 12:15,135,
+        """.trimIndent()
+        val csvRes = SensorImportParser.parseFileContent(csv).getOrThrow()
+        assertEquals(2, csvRes.size)
+        assertEquals(135, csvRes.first().glucoseMgDl)
+        assertEquals("↗", csvRes.first().trendArrow)
+
+        val libreCsv = """
+            Dati glicemia FreeStyle Libre
+            Dispositivo,Data e ora,Glucosio storico mg/dL
+            Sensor1,20-12-2026 14:00,148
+            Sensor1,20-12-2026 14:15,150
+        """.trimIndent()
+        val libreRes = SensorImportParser.parseFileContent(libreCsv).getOrThrow()
+        assertEquals(2, libreRes.size)
+        assertEquals(150, libreRes.first().glucoseMgDl)
+
+        val json = """[{"sgv": 162, "date": 1700000900000, "direction": "SingleUp"}]"""
+        val jsonRes = SensorImportParser.parseFileContent(json).getOrThrow()
+        assertEquals(1, jsonRes.size)
+        assertEquals(162, jsonRes.first().glucoseMgDl)
+        assertEquals("↑", jsonRes.first().trendArrow)
+
+        val encoded = SensorImportParser.encode(jsonRes)
+        assertEquals(162, SensorImportParser.decode(encoded).first().glucoseMgDl)
+
+        assertTrue(SensorImportParser.parseFileContent("").isFailure)
+        assertTrue(SensorImportParser.parseFileContent("col1,col2\nfoo,bar").isFailure)
     }
 }

@@ -47,6 +47,7 @@ import com.example.data.DiaryTimestampHelper
 import com.example.data.DoseCategory
 import com.example.data.GlucoseUnit
 import com.example.data.MealLogEntity
+import com.example.data.StructuredMealNote
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -66,7 +67,8 @@ fun MealLogEditorDialog(
         glucoseRaw: String,
         note: String,
         timestampMillis: Long,
-        postMealGlucose2hRaw: String
+        postMealGlucose2hRaw: String,
+        structuredNotes: String
     ) -> Unit
 ) {
     val isEditing = initialEntry != null
@@ -116,6 +118,9 @@ fun MealLogEditorDialog(
     var glucoseText by remember(initialEntry) { mutableStateOf(initialGlucoseText) }
     var post2hText by remember(initialEntry) { mutableStateOf(initialPost2hText) }
     var noteText by remember(initialEntry) { mutableStateOf(initialEntry?.note.orEmpty()) }
+    var selectedStructuredNotes by remember(initialEntry) {
+        mutableStateOf(StructuredMealNote.parse(initialEntry?.structuredNotes.orEmpty()))
+    }
 
     var selectedDateUtcMillis by remember(initialEntry) { mutableLongStateOf(initialDateUtcMidnight) }
     var selectedHour by remember(initialEntry) { mutableIntStateOf(initialCal.get(Calendar.HOUR_OF_DAY)) }
@@ -207,6 +212,17 @@ fun MealLogEditorDialog(
                     modifier = Modifier.fillMaxWidth().testTag("manual_log_note_input")
                 )
 
+                StructuredNotesChipsRow(
+                    selectedNotes = selectedStructuredNotes,
+                    onToggleNote = { toggled ->
+                        selectedStructuredNotes = if (toggled in selectedStructuredNotes) {
+                            selectedStructuredNotes - toggled
+                        } else {
+                            selectedStructuredNotes + toggled
+                        }
+                    }
+                )
+
                 Text(
                     text = "Data e ora (anche passata)",
                     style = MaterialTheme.typography.labelMedium,
@@ -248,7 +264,17 @@ fun MealLogEditorDialog(
                 onClick = {
                     val carbs = carbsText.toIntOrNull() ?: 0
                     val units = unitsText.replace(',', '.').toDoubleOrNull() ?: 0.0
-                    onConfirm(title, carbs, units, category, glucoseText, noteText, mergedTimestampMillis, post2hText)
+                    onConfirm(
+                        title,
+                        carbs,
+                        units,
+                        category,
+                        glucoseText,
+                        noteText,
+                        mergedTimestampMillis,
+                        post2hText,
+                        StructuredMealNote.serialize(selectedStructuredNotes)
+                    )
                 },
                 modifier = Modifier.testTag("manual_log_save_btn")
             ) {

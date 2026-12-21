@@ -51,6 +51,7 @@ import com.example.data.BolusCalculator
 import com.example.data.CarbRatioPresets
 import com.example.data.CarbRatioSchedule
 import com.example.data.ExtendedBolusPreset
+import com.example.data.FavoriteMeal
 import com.example.data.GlucoseUnit
 import com.example.data.PenRoundingStep
 import com.example.data.TherapySettings
@@ -60,6 +61,10 @@ import com.example.ui.components.CarbRatioScheduleEditorDialog
 import com.example.ui.components.CarbRatioSchedulesCard
 import com.example.ui.components.DeliveryAndSafetySettingsCard
 import com.example.ui.components.ExtendedBolusPresetsCard
+import com.example.ui.components.FavoriteMealsCard
+import com.example.ui.components.ParameterHistoryCard
+import com.example.ui.components.PdfReportCard
+import com.example.ui.components.SensorImportCard
 import com.example.ui.theme.LocalGlucoseColors
 import java.util.Locale
 
@@ -79,12 +84,20 @@ fun ParametersScreen(
     onSaveSafetyAndMode: (
         useInsulinPump: Boolean,
         highDoseThresholdUnits: Double,
+        antiStackingThresholdUnits: Double,
         enableTwoHourReminder: Boolean
     ) -> Unit,
     onAddCustomPreset: (label: String, immediatePercent: Int, durationHours: Int) -> Unit,
     onDeleteCustomPreset: (ExtendedBolusPreset) -> Unit,
+    onSaveFavoriteMeal: (FavoriteMeal) -> Unit = {},
+    onDeleteFavoriteMeal: (FavoriteMeal) -> Unit = {},
     onExportBackupClick: () -> Unit,
     onImportBackupClick: () -> Unit,
+    onRunAutoBackupNowClick: () -> Unit = {},
+    onRestoreLastAutoBackupClick: () -> Unit = {},
+    onExportPdfReportClick: (periodDays: Int) -> Unit = {},
+    onImportSensorFileClick: () -> Unit = {},
+    onClearSensorDataClick: () -> Unit = {},
     onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -430,6 +443,7 @@ fun ParametersScreen(
                 DeliveryAndSafetySettingsCard(
                     useInsulinPump = settings.useInsulinPump,
                     highDoseThresholdUnits = settings.highDoseConfirmationThresholdUnits,
+                    antiStackingThresholdUnits = settings.antiStackingIobThresholdUnits,
                     enableTwoHourReminder = settings.enableTwoHourGlucoseReminder,
                     onSaveSafetyAndMode = onSaveSafetyAndMode
                 )
@@ -444,10 +458,39 @@ fun ParametersScreen(
             }
 
             item {
+                FavoriteMealsCard(
+                    favoriteMeals = uiState.favoriteMeals,
+                    onSaveFavorite = onSaveFavoriteMeal,
+                    onDeleteFavorite = onDeleteFavoriteMeal
+                )
+            }
+
+            item {
                 BackupRestoreCard(
                     diaryCount = uiState.mealLogs.size,
+                    lastAutoBackupMillis = uiState.lastAutoBackupMillis,
                     onExportBackupClick = onExportBackupClick,
-                    onImportBackupClick = onImportBackupClick
+                    onImportBackupClick = onImportBackupClick,
+                    onRunAutoBackupNowClick = onRunAutoBackupNowClick,
+                    onRestoreLastAutoBackupClick = onRestoreLastAutoBackupClick
+                )
+            }
+
+            item {
+                PdfReportCard(onExportPdf = onExportPdfReportClick)
+            }
+
+            item {
+                ParameterHistoryCard(entries = uiState.parameterHistory)
+            }
+
+            item {
+                SensorImportCard(
+                    readingsCount = uiState.sensorReadings.size,
+                    latestReading = uiState.sensorReadings.firstOrNull(),
+                    glucoseUnit = settings.glucoseUnit,
+                    onImportFileClick = onImportSensorFileClick,
+                    onClearSensorDataClick = onClearSensorDataClick
                 )
             }
 

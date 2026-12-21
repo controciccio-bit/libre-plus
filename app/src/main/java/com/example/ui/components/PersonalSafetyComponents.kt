@@ -140,16 +140,12 @@ fun SimilarMealsHistoryCard(
             }
             items.forEach { item ->
                 val dateLabel = dateFmt.format(Date(item.entry.timestampMillis))
-                val timingLabel = item.minutesAfterMeal?.let { mins ->
-                    val h = mins / 60
-                    val m = mins % 60
-                    if (h > 0) "dopo ${h}h ${m}m" else "dopo ${m}m"
-                } ?: "post-pasto"
                 val postColor = when {
                     item.postMealGlucoseMgDl < 70 -> semantic.low
                     item.postMealGlucoseMgDl > 180 -> semantic.high
                     else -> semantic.inRange
                 }
+                val observation = com.example.data.OutcomeComparisonHelper.formatHistoricalObservation(item, glucoseUnit)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -157,12 +153,12 @@ fun SimilarMealsHistoryCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${item.entry.title} ($dateLabel)",
+                            text = "${item.entry.title} ($dateLabel • ${item.entry.estimatedCarbsGrams}g CHO)",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "${item.entry.estimatedCarbsGrams}g CHO • ${BolusCalculator.formatUnits(item.entry.insulinUnits)} ($timingLabel)",
+                            text = "Ultime volte: $observation",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -175,6 +171,11 @@ fun SimilarMealsHistoryCard(
                     )
                 }
             }
+            Text(
+                text = "Osservazione storica personale: nessun parametro o dose viene modificato automaticamente.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -283,6 +284,223 @@ fun QuickTwoHourGlucoseDialog(
                 enabled = valid,
                 onClick = { onConfirm(glucoseText) },
                 modifier = Modifier.testTag("confirm_glucose_2h_btn")
+            ) {
+                Text("Salva")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annulla")
+            }
+        }
+    )
+}
+
+@Composable
+fun AntiStackingConfirmationDialog(
+    activeIobUnits: Double,
+    thresholdUnits: Double,
+    remainingMinutes: Long,
+    correctionUnitsLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val semantic = LocalGlucoseColors.current
+    val hours = remainingMinutes / 60L
+    val mins = remainingMinutes % 60L
+    val remainingStr = when {
+        hours > 0L && mins > 0L -> "${hours}h ${mins}m"
+        hours > 0L -> "${hours}h"
+        else -> "${mins}m"
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.WarningAmber,
+                contentDescription = null,
+                tint = semantic.low
+            )
+        },
+        title = { Text("Attenzione: insulina attiva residua") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Hai ancora ${String.format(Locale.US, "%.2f U", activeIobUnits)} di insulina attiva stimata (soglia personale: ${String.format(Locale.US, "%.1f U", thresholdUnits)}), con esaurimento previsto tra circa $remainingStr.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Stai per salvare $correctionUnitsLabel con una quota di correzione. Sovrapporre dosi ravvicinate può aumentare il rischio di ipoglicemia.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = "Puoi procedere solo se lo ritieni opportuno dopo aver controllato glicemia e trend.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = semantic.low),
+                modifier = Modifier.testTag("confirm_anti_stacking_btn")
+            ) {
+                Text("Conferma e salva")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annulla")
+            }
+        }
+    )
+}
+
+@Composable
+fun QuickHypoDialog(
+    glucoseUnit: GlucoseUnit,
+    onConfirm: (glucoseRaw: String, treatmentFood: String, carbsGrams: Int?, scheduleRecheck15m: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val semantic = LocalGlucoseColors.current
+    var glucoseText by remember { mutableStateOf("") }
+    var treatmentText by remember { mutableStateOf("Zucchero / Succo di frutta") }
+    var carbsText by remember { mutableStateOf("15") }
+    var scheduleRecheck by remember { mutableStateOf(true) }
+
+    val parsedMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseText, glucoseUnit)
+    val parsedCarbs = carbsText.trim().takeIf { it.isNotEmpty() }?.toIntOrNull()
+    val valid = parsedMgDl != null && (carbsText.isBlank() || (parsedCarbs != null && parsedCarbs in 0..200))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.WarningAmber,
+                contentDescription = null,
+                tint = semantic.low
+            )
+        },
+        title = { Text("Sono in ipoglicemia") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Registra subito l'episodio e il trattamento assunto. Puoi impostare il promemoria di ricontrollo a 15 minuti.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = glucoseText,
+                    onValueChange = { glucoseText = it },
+                    label = { Text("Glicemia rilevata (${glucoseUnit.unitLabel})") },
+                    placeholder = { Text(if (glucoseUnit == GlucoseUnit.MG_DL) "es. 58" else "es. 3.2") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hypo_glucose_input")
+                )
+                OutlinedTextField(
+                    value = treatmentText,
+                    onValueChange = { treatmentText = it },
+                    label = { Text("Cosa hai assunto") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hypo_treatment_input")
+                )
+                OutlinedTextField(
+                    value = carbsText,
+                    onValueChange = { carbsText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Carboidrati assunti (g)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hypo_carbs_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Promemoria ricontrollo tra 15 min",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    androidx.compose.material3.Switch(
+                        checked = scheduleRecheck,
+                        onCheckedChange = { scheduleRecheck = it },
+                        modifier = Modifier.testTag("hypo_recheck_switch")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                colors = ButtonDefaults.buttonColors(containerColor = semantic.low),
+                onClick = { onConfirm(glucoseText, treatmentText.trim(), parsedCarbs, scheduleRecheck) },
+                modifier = Modifier.testTag("confirm_hypo_save_btn")
+            ) {
+                Text("Registra ipo")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Annulla")
+            }
+        }
+    )
+}
+
+@Composable
+fun QuickHypoRecheckDialog(
+    glucoseUnit: GlucoseUnit,
+    initialValueMgDl: Int? = null,
+    onConfirm: (glucoseRaw: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val initialText = remember(initialValueMgDl, glucoseUnit) {
+        initialValueMgDl?.let { mgDl ->
+            when (glucoseUnit) {
+                GlucoseUnit.MG_DL -> mgDl.toString()
+                GlucoseUnit.MMOL_L -> String.format(Locale.US, "%.1f", BolusCalculator.mgDlToMmol(mgDl))
+            }
+        }.orEmpty()
+    }
+    var glucoseText by remember(initialText) { mutableStateOf(initialText) }
+    val valid = BolusCalculator.parseGlucoseInputToMgDl(glucoseText, glucoseUnit) != null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ricontrollo ipo (15 min)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Inserisci il nuovo valore glicemico rilevato dopo 15 minuti per completare la voce di diario.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = glucoseText,
+                    onValueChange = { glucoseText = it },
+                    label = { Text("Nuovo valore (${glucoseUnit.unitLabel})") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hypo_recheck_glucose_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                onClick = { onConfirm(glucoseText) },
+                modifier = Modifier.testTag("confirm_hypo_recheck_btn")
             ) {
                 Text("Salva")
             }

@@ -77,12 +77,19 @@ private class ProxyHttpException(
 
 /**
  * Proxy-only AI advisor: no API keys are embedded or used in the Android client.
- * All requests go exclusively through the configured HTTPS backend proxy (BuildConfig.GEMINI_PROXY_URL),
- * which invokes real Gemini models server-side (`gemini-4-hydrogen` primary, `gemini-3.5-flash-lite` fallback).
+ * All requests go exclusively through the configured HTTPS backend proxy (BuildConfig.GEMINI_PROXY_URL).
+ * Verified real Gemini models invoked directly server-side in `proxy/server.mjs` (no alias translation):
+ * - Primary: `gemini-4-hydrogen`
+ * - Fallback: `gemini-3.5-flash-lite`
  */
 class FoodInsulinAiAdvisor {
 
     companion object {
+        const val PRIMARY_PROXY_MODEL = "gemini-4-hydrogen"
+        const val FALLBACK_PROXY_MODEL = "gemini-3.5-flash-lite"
+        const val UNAVAILABLE_AI_MESSAGE =
+            "Analisi AI non disponibile, riprova o inserisci i carboidrati manualmente"
+
         private const val PLACEHOLDER_PROXY_URL = "GEMINI_PROXY_URL_DEFAULT_VALUE"
         private const val PLACEHOLDER_PROXY_TOKEN = "GEMINI_PROXY_TOKEN_DEFAULT_VALUE"
         private const val PROXY_TIMEOUT_MS = 75_000L
@@ -129,7 +136,12 @@ class FoodInsulinAiAdvisor {
             currentGlucoseMgDl: Int? = null,
             effectiveTargetMgDl: Int = baselineMgDl
         ): MealAnalysisResult {
-            val json = MiniJson.parseObject(rawJson)
+            val json = try {
+                MiniJson.parseObject(rawJson)
+            } catch (e: Exception) {
+                throw IllegalStateException(UNAVAILABLE_AI_MESSAGE, e)
+            }
+            val parsedTitle = json.optString("mealTitle").trim()
             val foodsArray = json.optArray("recognizedFoods")
             val foods = if (foodsArray != null) {
                 foodsArray.mapNotNull { entry ->
@@ -155,9 +167,17 @@ class FoodInsulinAiAdvisor {
                 mutableListOf()
             }
 
-            val parsedTotalCarbs = json.optInt("totalCarbsGrams", -1).let {
-                if (it >= 0) it else foods.sumOf { f -> f.carbsGrams }
+            val rawTotalCarbs = json.optInt("totalCarbsGrams", -1)
+            val parsedTotalCarbs = when {
+                rawTotalCarbs >= 0 -> rawTotalCarbs
+                foods.isNotEmpty() -> foods.sumOf { f -> f.carbsGrams }
+                else -> throw IllegalStateException(UNAVAILABLE_AI_MESSAGE)
             }.coerceAtLeast(0)
+
+            // Reject incomplete AI responses so we never calculate a dose from invalid output
+            if (parsedTitle.isBlank()) {
+                throw IllegalStateException(UNAVAILABLE_AI_MESSAGE)
+            }
 
             val confidenceLabel = json.optString("confidenceLabel").trim().ifBlank { "Media" }
             val speedLabel = json.optString("glycemicSpeedLabel").trim().ifBlank { "Moderato" }
@@ -187,9 +207,15 @@ class FoodInsulinAiAdvisor {
                 )
             }
 
-            val rawMealUnits = json.optDouble("mealUnits", 0.0).coerceAtLeast(0.0)
-            var rawCorrectionUnits = json.optDouble("correctionUnits", 0.0).coerceAtLeast(0.0)
-            var rawSuggestedUnits = json.optDouble("suggestedUnits", 0.0).coerceAtLeast(0.0)
+            val rawMealUnits = json.optDouble("mealUnits", Double.NaN)
+            var rawCorrectionUnits = json.optDouble("correctionUnits", 0.0)
+            var rawSuggestedUnits = json.optDouble("suggestedUnits", Double.NaN)
+            if (!rawMealUnits.isFinite() || rawMealUnits < 0.0 ||
+                !rawSuggestedUnits.isFinite() || rawSuggestedUnits < 0.0 ||
+                !rawCorrectionUnits.isFinite() || rawCorrectionUnits < 0.0
+            ) {
+                throw IllegalStateException(UNAVAILABLE_AI_MESSAGE)
+            }
 
             // Safety invariant: strictly NEVER include correction insulin when glucose is at/below target
             if (currentGlucoseMgDl != null && currentGlucoseMgDl <= effectiveTargetMgDl) {
@@ -216,7 +242,7 @@ class FoodInsulinAiAdvisor {
             )
 
             return MealAnalysisResult(
-                mealTitle = json.optString("mealTitle").trim().ifBlank { "Pasto analizzato" },
+                mealTitle = parsedTitle,
                 recognizedFoods = foods,
                 totalCarbsGrams = parsedTotalCarbs,
                 confidenceLabel = confidenceLabel,

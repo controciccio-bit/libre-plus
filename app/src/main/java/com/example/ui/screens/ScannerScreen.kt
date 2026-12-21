@@ -69,18 +69,26 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ai.MealAnalysisUiState
+import com.example.data.ActiveInsulinCalculator
+import com.example.data.AntiStackingEvaluator
+import com.example.data.AntiStackingWarning
 import com.example.data.BolusCalculator
 import com.example.data.BolusDeliveryMode
 import com.example.data.ExtendedBolusCalculator
 import com.example.data.ExtendedBolusSplit
+import com.example.data.FavoriteMeal
 import com.example.data.GlycemicCurveEstimator
 import com.example.data.MealHistoryMatcher
+import com.example.data.StructuredMealNote
 import com.example.ui.GlucoUiState
+import com.example.ui.components.AntiStackingConfirmationDialog
+import com.example.ui.components.BarcodeLookupDialog
 import com.example.ui.components.ExtendedBolusSection
 import com.example.ui.components.GlucoseSafetyAlertBanner
 import com.example.ui.components.HighDoseConfirmationDialog
 import com.example.ui.components.MealGlycemicCurveCard
 import com.example.ui.components.SimilarMealsHistoryCard
+import com.example.ui.components.StructuredNotesChipsRow
 import com.example.ui.theme.LocalGlucoseColors
 import java.util.Locale
 
@@ -111,10 +119,14 @@ fun ScannerScreen(
         extendedSplit: ExtendedBolusSplit?,
         carbsUncertaintyMin: Int?,
         carbsUncertaintyMax: Int?,
-        scheduleTwoHourReminder: Boolean
+        scheduleTwoHourReminder: Boolean,
+        structuredNotes: String,
+        predictedGlucose2hMgDl: Int?
     ) -> Unit,
     onSaveCustomPreset: (label: String, immediatePercent: Int, durationHours: Int) -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onOpenExactAlarmSettings: () -> Unit = {},
+    onCalculateManualMeal: (title: String, carbsGrams: Int, glucoseRaw: String, note: String) -> Unit = { _, _, _, _ -> },
     onOpenParametersTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -124,6 +136,11 @@ fun ScannerScreen(
     var foodDescription by remember { mutableStateOf("") }
     var glucoseInput by remember { mutableStateOf("") }
     var extraNote by remember { mutableStateOf("") }
+    var showManualChoCard by remember { mutableStateOf(false) }
+    var manualChoInput by remember { mutableStateOf("") }
+    var showBarcodeDialog by remember { mutableStateOf(false) }
+    var selectedStructuredNotes by remember { mutableStateOf(emptySet<StructuredMealNote>()) }
+    var pendingFavoriteExtended by remember { mutableStateOf<FavoriteMeal?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -193,6 +210,70 @@ fun ScannerScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.White.copy(alpha = 0.88f)
                             )
+                        }
+                    }
+                }
+            }
+
+            // Offline notice banner: only AI analysis requires internet
+            if (!uiState.isOnline) {
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("offline_mode_banner")
+                    ) {
+                        Text(
+                            text = "Modalità offline attiva: calcolo dose, bolo prolungato, diario e promemoria funzionano senza rete. Solo l'analisi foto AI richiede internet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            }
+
+            // Warning banner if exact alarm permission is denied (Android 12+)
+            if (uiState.exactAlarmDenied) {
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = semantic.highContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("exact_alarm_warning_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = null,
+                                    tint = semantic.high,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Permesso allarmi esatti non attivo",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = semantic.high
+                                )
+                            }
+                            Text(
+                                text = "I promemoria della 2ª parte del bolo potrebbero subire ritardi con risparmio batteria. È attivo un avviso di riserva non esatto.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedButton(
+                                onClick = onOpenExactAlarmSettings,
+                                modifier = Modifier.testTag("open_exact_alarm_settings_banner_btn")
+                            ) {
+                                Text("Attiva nelle impostazioni")
+                            }
                         }
                     }
                 }
@@ -298,6 +379,34 @@ fun ScannerScreen(
                                 .testTag("food_description_input")
                         )
 
+                        if (uiState.favoriteMeals.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Pasti preferiti (1 tocco)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    uiState.favoriteMeals.forEach { fav ->
+                                        AssistChip(
+                                            onClick = {
+                                                foodDescription = fav.name
+                                                manualChoInput = fav.carbsGrams.toString()
+                                                pendingFavoriteExtended = fav
+                                                onCalculateManualMeal(fav.name, fav.carbsGrams, glucoseInput, extraNote)
+                                            },
+                                            label = { Text("${fav.name} (${fav.carbsGrams}g)") },
+                                            modifier = Modifier.testTag("use_favorite_meal_${fav.id}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -308,6 +417,23 @@ fun ScannerScreen(
                                     label = { Text(preset) }
                                 )
                             }
+                        }
+
+                        uiState.sensorReadings.firstOrNull()?.let { latestSensor ->
+                            com.example.ui.components.LatestSensorReadingStrip(
+                                reading = latestSensor,
+                                glucoseUnit = settings.glucoseUnit,
+                                onUseInCalculator = {
+                                    glucoseInput = when (settings.glucoseUnit) {
+                                        com.example.data.GlucoseUnit.MG_DL -> latestSensor.glucoseMgDl.toString()
+                                        com.example.data.GlucoseUnit.MMOL_L -> String.format(
+                                            Locale.US,
+                                            "%.1f",
+                                            BolusCalculator.mgDlToMmol(latestSensor.glucoseMgDl)
+                                        )
+                                    }
+                                }
+                            )
                         }
 
                         Row(
@@ -441,6 +567,85 @@ fun ScannerScreen(
                                 Text("Analizza Carboidrati e Insulina")
                             }
                         }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { showManualChoCard = !showManualChoCard },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("toggle_manual_cho_btn")
+                            ) {
+                                Text(
+                                    if (showManualChoCard) "Chiudi manuale" else "CHO manuali"
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showBarcodeDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_barcode_lookup_btn")
+                            ) {
+                                Text("Codice a barre")
+                            }
+                        }
+
+                        StructuredNotesChipsRow(
+                            selectedNotes = selectedStructuredNotes,
+                            onToggleNote = { toggled ->
+                                selectedStructuredNotes = if (toggled in selectedStructuredNotes) {
+                                    selectedStructuredNotes - toggled
+                                } else {
+                                    selectedStructuredNotes + toggled
+                                }
+                            }
+                        )
+
+                        AnimatedVisibility(visible = showManualChoCard || uiState.analysisState is MealAnalysisUiState.Error) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("manual_cho_fallback_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Calcolo rapido manuale (funziona anche offline)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    OutlinedTextField(
+                                        value = manualChoInput,
+                                        onValueChange = { manualChoInput = it.filter { ch -> ch.isDigit() } },
+                                        label = { Text("Carboidrati totali (g)") },
+                                        placeholder = { Text("es. 60") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("manual_cho_input")
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val grams = manualChoInput.toIntOrNull() ?: 0
+                                            onCalculateManualMeal(foodDescription, grams, glucoseInput, extraNote)
+                                        },
+                                        enabled = (manualChoInput.toIntOrNull() ?: 0) > 0,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("calculate_manual_cho_btn")
+                                    ) {
+                                        Text("Calcola bolo dai carboidrati")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -474,13 +679,23 @@ fun ScannerScreen(
                         var editableUnits by remember(result) {
                             mutableStateOf(String.format(Locale.US, "%.1f", result.suggestedUnits))
                         }
-                        var extendedEnabled by remember(result) { mutableStateOf(false) }
-                        var immediatePercent by remember(result) { mutableIntStateOf(60) }
-                        var extendedDurationHours by remember(result) { mutableIntStateOf(2) }
+                        val favPreset = pendingFavoriteExtended?.takeIf {
+                            it.name.equals(result.mealTitle, ignoreCase = true)
+                        }
+                        var extendedEnabled by remember(result) {
+                            mutableStateOf(favPreset?.defaultExtendedEnabled ?: false)
+                        }
+                        var immediatePercent by remember(result) {
+                            mutableIntStateOf(favPreset?.immediatePercent ?: 60)
+                        }
+                        var extendedDurationHours by remember(result) {
+                            mutableIntStateOf(favPreset?.durationHours ?: 2)
+                        }
                         var scheduleTwoHourReminder by remember(result, settings.enableTwoHourGlucoseReminder) {
                             mutableStateOf(settings.enableTwoHourGlucoseReminder)
                         }
                         var showHighDoseConfirm by remember { mutableStateOf(false) }
+                        var pendingAntiStackingWarning by remember { mutableStateOf<AntiStackingWarning?>(null) }
 
                         val rawApprovedUnits = (editableUnits.replace(',', '.')
                             .toDoubleOrNull() ?: result.suggestedUnits).coerceAtLeast(0.0)
@@ -557,6 +772,13 @@ fun ScannerScreen(
                             if (needsNotificationPermission) {
                                 onRequestNotificationPermission()
                             }
+                            val predicted2hMgDl = curveComparison?.extendedBolusCurve
+                                ?.firstOrNull { it.minutesAfterMeal == 120 }?.predictedGlucoseMgDl
+                                ?: curveComparison?.singleBolusCurve
+                                    ?.firstOrNull { it.minutesAfterMeal == 120 }?.predictedGlucoseMgDl
+                                ?: result.predictedCurvePoints
+                                    .minByOrNull { kotlin.math.abs(it.minutesAfterMeal - 120) }?.predictedGlucoseMgDl
+
                             onSaveAnalyzedMealLog(
                                 result.mealTitle,
                                 summary,
@@ -567,11 +789,15 @@ fun ScannerScreen(
                                 splitToSave,
                                 result.carbsUncertainty.minGrams,
                                 result.carbsUncertainty.maxGrams,
-                                scheduleTwoHourReminder
+                                scheduleTwoHourReminder,
+                                StructuredMealNote.serialize(selectedStructuredNotes),
+                                predicted2hMgDl
                             )
                             foodDescription = ""
                             glucoseInput = ""
                             extraNote = ""
+                            selectedStructuredNotes = emptySet()
+                            pendingFavoriteExtended = null
                         }
 
                         Card(
@@ -865,10 +1091,20 @@ fun ScannerScreen(
 
                                 Button(
                                     onClick = {
-                                        if (approvedUnits > settings.highDoseConfirmationThresholdUnits) {
-                                            showHighDoseConfirm = true
-                                        } else {
-                                            executeSave()
+                                        val iobSummary = ActiveInsulinCalculator.calculateSummary(
+                                            logs = uiState.mealLogs,
+                                            nowMillis = System.currentTimeMillis(),
+                                            durationHours = settings.insulinDurationHours
+                                        )
+                                        val antiWarn = AntiStackingEvaluator.evaluate(
+                                            summary = iobSummary,
+                                            thresholdUnits = settings.antiStackingIobThresholdUnits,
+                                            isCorrection = result.correctionUnits > 0.0
+                                        )
+                                        when {
+                                            antiWarn != null -> pendingAntiStackingWarning = antiWarn
+                                            approvedUnits > settings.highDoseConfirmationThresholdUnits -> showHighDoseConfirm = true
+                                            else -> executeSave()
                                         }
                                     },
                                     modifier = Modifier
@@ -900,6 +1136,24 @@ fun ScannerScreen(
                             }
                         }
 
+                        pendingAntiStackingWarning?.let { warn ->
+                            AntiStackingConfirmationDialog(
+                                activeIobUnits = warn.activeIobUnits,
+                                thresholdUnits = warn.thresholdUnits,
+                                remainingMinutes = warn.remainingMinutes,
+                                correctionUnitsLabel = BolusCalculator.formatUnits(approvedUnits),
+                                onConfirm = {
+                                    pendingAntiStackingWarning = null
+                                    if (approvedUnits > settings.highDoseConfirmationThresholdUnits) {
+                                        showHighDoseConfirm = true
+                                    } else {
+                                        executeSave()
+                                    }
+                                },
+                                onDismiss = { pendingAntiStackingWarning = null }
+                            )
+                        }
+
                         if (showHighDoseConfirm) {
                             HighDoseConfirmationDialog(
                                 doseUnits = approvedUnits,
@@ -919,6 +1173,21 @@ fun ScannerScreen(
                 }
             }
         }
+    }
+
+    if (showBarcodeDialog) {
+        BarcodeLookupDialog(
+            isOnline = uiState.isOnline,
+            onUseProductCarbs = { productName, carbsGrams, portionGrams ->
+                val title = "$productName (${portionGrams}g)"
+                foodDescription = title
+                manualChoInput = carbsGrams.toString()
+                pendingFavoriteExtended = null
+                onCalculateManualMeal(title, carbsGrams, glucoseInput, extraNote)
+                showBarcodeDialog = false
+            },
+            onDismiss = { showBarcodeDialog = false }
+        )
     }
 }
 

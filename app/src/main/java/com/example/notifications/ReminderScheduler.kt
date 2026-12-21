@@ -9,11 +9,19 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.example.GlucoPulseApplication
 import com.example.MainActivity
 import com.example.R
 import com.example.data.BolusCalculator
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
+import com.example.data.ReminderRescheduleAction
+import com.example.data.ReminderReschedulePlanner
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 object ReminderScheduler {
@@ -21,17 +29,23 @@ object ReminderScheduler {
     const val CHANNEL_GLUCOSE_CHECK = "glucose_check_reminders"
 
     const val ACTION_SECOND_PART_TRIGGER = "com.example.action.SECOND_PART_TRIGGER"
+    const val ACTION_SECOND_PART_REPEAT = "com.example.action.SECOND_PART_REPEAT"
     const val ACTION_SECOND_PART_DONE = "com.example.action.SECOND_PART_DONE"
     const val ACTION_SECOND_PART_SNOOZE = "com.example.action.SECOND_PART_SNOOZE"
     const val ACTION_SECOND_PART_SKIP = "com.example.action.SECOND_PART_SKIP"
     const val ACTION_GLUCOSE_2H_TRIGGER = "com.example.action.GLUCOSE_2H_TRIGGER"
+    const val ACTION_HYPO_RECHECK_TRIGGER = "com.example.action.HYPO_RECHECK_TRIGGER"
 
     const val EXTRA_CLOUD_ID = "extra_cloud_id"
     const val EXTRA_USER_ID = "extra_user_id"
     const val EXTRA_MEAL_TITLE = "extra_meal_title"
     const val EXTRA_EXTENDED_UNITS = "extra_extended_units"
+    const val EXTRA_SCHEDULED_AT_MILLIS = "extra_scheduled_at_millis"
     const val EXTRA_OPEN_GLUCOSE_2H_CLOUD_ID = "extra_open_glucose_2h_cloud_id"
+    const val EXTRA_OPEN_HYPO_RECHECK_CLOUD_ID = "extra_open_hypo_recheck_cloud_id"
     const val EXTRA_OPEN_DIARY = "extra_open_diary"
+
+    private const val REPEAT_REQUEST_CODE_OFFSET = 5_000
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -58,8 +72,14 @@ object ReminderScheduler {
     fun secondPartNotificationId(cloudId: String): Int =
         10_000 + abs(cloudId.hashCode() % 40_000)
 
+    fun secondPartRepeatRequestCode(cloudId: String): Int =
+        secondPartNotificationId(cloudId) + REPEAT_REQUEST_CODE_OFFSET
+
     fun glucose2hNotificationId(cloudId: String): Int =
         60_000 + abs(cloudId.hashCode() % 30_000)
+
+    fun hypoRecheckNotificationId(cloudId: String): Int =
+        95_000 + abs(cloudId.hashCode() % 20_000)
 
     fun scheduleSecondPartReminder(
         context: Context,
@@ -68,8 +88,8 @@ object ReminderScheduler {
         mealTitle: String,
         extendedUnits: Double,
         triggerAtMillis: Long
-    ) {
-        if (cloudId.isBlank() || extendedUnits <= 0.0) return
+    ): Boolean {
+        if (cloudId.isBlank() || extendedUnits <= 0.0) return true
         ensureChannels(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, ReminderReceiver::class.java).apply {
@@ -78,6 +98,7 @@ object ReminderScheduler {
             putExtra(EXTRA_USER_ID, userId)
             putExtra(EXTRA_MEAL_TITLE, mealTitle)
             putExtra(EXTRA_EXTENDED_UNITS, extendedUnits)
+            putExtra(EXTRA_SCHEDULED_AT_MILLIS, triggerAtMillis)
         }
         val pending = PendingIntent.getBroadcast(
             context,
@@ -85,25 +106,68 @@ object ReminderScheduler {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        scheduleAlarmSafely(alarmManager, triggerAtMillis, pending)
+        return scheduleAlarmSafely(alarmManager, triggerAtMillis, pending)
+    }
+
+    fun scheduleSecondPartRepeat(
+        context: Context,
+        cloudId: String,
+        userId: String,
+        mealTitle: String,
+        extendedUnits: Double,
+        originalScheduledAtMillis: Long,
+        repeatTriggerAtMillis: Long
+    ): Boolean {
+        if (cloudId.isBlank() || extendedUnits <= 0.0) return true
+        ensureChannels(context)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_SECOND_PART_REPEAT
+            putExtra(EXTRA_CLOUD_ID, cloudId)
+            putExtra(EXTRA_USER_ID, userId)
+            putExtra(EXTRA_MEAL_TITLE, mealTitle)
+            putExtra(EXTRA_EXTENDED_UNITS, extendedUnits)
+            putExtra(EXTRA_SCHEDULED_AT_MILLIS, originalScheduledAtMillis)
+        }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            secondPartRepeatRequestCode(cloudId),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return scheduleAlarmSafely(alarmManager, repeatTriggerAtMillis, pending)
     }
 
     fun cancelSecondPartReminder(context: Context, cloudId: String) {
         if (cloudId.isBlank()) return
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, ReminderReceiver::class.java).apply {
+
+        val triggerIntent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_SECOND_PART_TRIGGER
         }
-        val pending = PendingIntent.getBroadcast(
+        PendingIntent.getBroadcast(
             context,
             secondPartNotificationId(cloudId),
-            intent,
+            triggerIntent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pending != null) {
-            alarmManager.cancel(pending)
-            pending.cancel()
+        )?.let {
+            alarmManager.cancel(it)
+            it.cancel()
         }
+
+        val repeatIntent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_SECOND_PART_REPEAT
+        }
+        PendingIntent.getBroadcast(
+            context,
+            secondPartRepeatRequestCode(cloudId),
+            repeatIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )?.let {
+            alarmManager.cancel(it)
+            it.cancel()
+        }
+
         NotificationManagerCompat.from(context).cancel(secondPartNotificationId(cloudId))
     }
 
@@ -113,11 +177,11 @@ object ReminderScheduler {
         userId: String,
         mealTitle: String,
         mealTimestampMillis: Long
-    ) {
-        if (cloudId.isBlank()) return
+    ): Boolean {
+        if (cloudId.isBlank()) return true
         ensureChannels(context)
-        val triggerAt = mealTimestampMillis + 2 * 3_600_000L
-        if (triggerAt <= System.currentTimeMillis() + 5_000L) return
+        val triggerAt = mealTimestampMillis + ReminderReschedulePlanner.TWO_HOURS_MILLIS
+        if (triggerAt <= System.currentTimeMillis() + 5_000L) return true
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_GLUCOSE_2H_TRIGGER
@@ -131,7 +195,7 @@ object ReminderScheduler {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        scheduleAlarmSafely(alarmManager, triggerAt, pending)
+        return scheduleAlarmSafely(alarmManager, triggerAt, pending)
     }
 
     fun cancelTwoHourGlucoseReminder(context: Context, cloudId: String) {
@@ -140,17 +204,141 @@ object ReminderScheduler {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ACTION_GLUCOSE_2H_TRIGGER
         }
-        val pending = PendingIntent.getBroadcast(
+        PendingIntent.getBroadcast(
             context,
             glucose2hNotificationId(cloudId),
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pending != null) {
-            alarmManager.cancel(pending)
-            pending.cancel()
+        )?.let {
+            alarmManager.cancel(it)
+            it.cancel()
         }
         NotificationManagerCompat.from(context).cancel(glucose2hNotificationId(cloudId))
+    }
+
+    fun scheduleHypoRecheckReminder(
+        context: Context,
+        cloudId: String,
+        userId: String,
+        eventTimestampMillis: Long
+    ): Boolean {
+        if (cloudId.isBlank()) return true
+        ensureChannels(context)
+        val triggerAt = eventTimestampMillis + com.example.data.HypoEventHelper.RECHECK_DELAY_MILLIS
+        if (triggerAt <= System.currentTimeMillis() + 5_000L) return true
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_HYPO_RECHECK_TRIGGER
+            putExtra(EXTRA_CLOUD_ID, cloudId)
+            putExtra(EXTRA_USER_ID, userId)
+        }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            hypoRecheckNotificationId(cloudId),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return scheduleAlarmSafely(alarmManager, triggerAt, pending)
+    }
+
+    fun cancelHypoRecheckReminder(context: Context, cloudId: String) {
+        if (cloudId.isBlank()) return
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ACTION_HYPO_RECHECK_TRIGGER
+        }
+        PendingIntent.getBroadcast(
+            context,
+            hypoRecheckNotificationId(cloudId),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )?.let {
+            alarmManager.cancel(it)
+            it.cancel()
+        }
+        NotificationManagerCompat.from(context).cancel(hypoRecheckNotificationId(cloudId))
+    }
+
+    suspend fun rescheduleAllFromLocalDb(
+        context: Context,
+        userIdOverride: String? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val app = context.applicationContext as? GlucoPulseApplication ?: return canScheduleExactAlarms(context)
+        val repo = app.repository
+        val localLogs = repo.getAllLocalLogs()
+        val uid = userIdOverride?.takeIf { it.isNotBlank() }
+            ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
+        val actions = ReminderReschedulePlanner.plan(localLogs, nowMillis)
+        var allExact = canScheduleExactAlarms(context)
+
+        actions.forEach { action ->
+            when (action) {
+                is ReminderRescheduleAction.ScheduleSecondPart -> {
+                    val key = action.entry.cloudId.ifBlank { "local_${action.entry.id}" }
+                    val exact = scheduleSecondPartReminder(
+                        context = context,
+                        cloudId = key,
+                        userId = uid,
+                        mealTitle = action.entry.title,
+                        extendedUnits = action.entry.effectiveExtendedUnits(),
+                        triggerAtMillis = action.triggerAtMillis
+                    )
+                    if (!exact) allExact = false
+                }
+                is ReminderRescheduleAction.NotifyOverdueUnder2h -> {
+                    val key = action.entry.cloudId.ifBlank { "local_${action.entry.id}" }
+                    showOverdueSecondPartNotification(
+                        context = context,
+                        cloudId = key,
+                        userId = uid,
+                        mealTitle = action.entry.title,
+                        extendedUnits = action.entry.effectiveExtendedUnits(),
+                        scheduledAtMillis = action.scheduledAtMillis
+                    )
+                    val nextRepeat = nowMillis + ReminderReschedulePlanner.REPEAT_INTERVAL_MILLIS
+                    if (nextRepeat - action.scheduledAtMillis < ReminderReschedulePlanner.OVERDUE_EXPIRATION_MILLIS) {
+                        val exact = scheduleSecondPartRepeat(
+                            context = context,
+                            cloudId = key,
+                            userId = uid,
+                            mealTitle = action.entry.title,
+                            extendedUnits = action.entry.effectiveExtendedUnits(),
+                            originalScheduledAtMillis = action.scheduledAtMillis,
+                            repeatTriggerAtMillis = nextRepeat
+                        )
+                        if (!exact) allExact = false
+                    }
+                }
+                is ReminderRescheduleAction.MarkExpiredOver2h -> {
+                    val key = action.entry.cloudId.ifBlank { "local_${action.entry.id}" }
+                    cancelSecondPartReminder(context, key)
+                    repo.markSecondPartExpired(action.entry, nowMillis)
+                }
+                is ReminderRescheduleAction.ScheduleGlucose2h -> {
+                    val key = action.entry.cloudId.ifBlank { "local_${action.entry.id}" }
+                    val exact = scheduleTwoHourGlucoseReminder(
+                        context = context,
+                        cloudId = key,
+                        userId = uid,
+                        mealTitle = action.entry.title,
+                        mealTimestampMillis = action.entry.timestampMillis
+                    )
+                    if (!exact) allExact = false
+                }
+            }
+        }
+        // Also reschedule pending 15-min hypo rechecks
+        localLogs.filter { it.isHypoEvent && it.hypoRecheckReminderScheduled && it.hypoRecheckGlucoseMgDl == null }
+            .forEach { hypo ->
+                val triggerAt = hypo.timestampMillis + com.example.data.HypoEventHelper.RECHECK_DELAY_MILLIS
+                if (triggerAt > nowMillis + 5_000L) {
+                    val key = hypo.cloudId.ifBlank { "local_${hypo.id}" }
+                    val exact = scheduleHypoRecheckReminder(context, key, uid, hypo.timestampMillis)
+                    if (!exact) allExact = false
+                }
+            }
+        return allExact
     }
 
     internal fun showSecondPartNotification(
@@ -158,36 +346,12 @@ object ReminderScheduler {
         cloudId: String,
         userId: String,
         mealTitle: String,
-        extendedUnits: Double
+        extendedUnits: Double,
+        scheduledAtMillis: Long = System.currentTimeMillis()
     ) {
         ensureChannels(context)
         val notifId = secondPartNotificationId(cloudId)
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_OPEN_DIARY, true)
-        }
-        val contentPending = PendingIntent.getActivity(
-            context,
-            notifId,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        fun actionPending(action: String, reqOffset: Int): PendingIntent {
-            val i = Intent(context, ReminderReceiver::class.java).apply {
-                this.action = action
-                putExtra(EXTRA_CLOUD_ID, cloudId)
-                putExtra(EXTRA_USER_ID, userId)
-                putExtra(EXTRA_MEAL_TITLE, mealTitle)
-                putExtra(EXTRA_EXTENDED_UNITS, extendedUnits)
-            }
-            return PendingIntent.getBroadcast(
-                context,
-                notifId + reqOffset,
-                i,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
+        val contentPending = buildDiaryContentIntent(context, notifId)
 
         val unitsLabel = BolusCalculator.formatUnits(extendedUnits)
         val notification = NotificationCompat.Builder(context, CHANNEL_EXTENDED_BOLUS)
@@ -198,9 +362,40 @@ object ReminderScheduler {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentPending)
-            .addAction(0, "Fatto", actionPending(ACTION_SECOND_PART_DONE, 1))
-            .addAction(0, "Rimanda 15 min", actionPending(ACTION_SECOND_PART_SNOOZE, 2))
-            .addAction(0, "Salta", actionPending(ACTION_SECOND_PART_SKIP, 3))
+            .addAction(0, "Fatto", buildSecondPartActionPending(context, notifId, ACTION_SECOND_PART_DONE, 1, cloudId, userId, mealTitle, extendedUnits, scheduledAtMillis))
+            .addAction(0, "Rimanda 15 min", buildSecondPartActionPending(context, notifId, ACTION_SECOND_PART_SNOOZE, 2, cloudId, userId, mealTitle, extendedUnits, scheduledAtMillis))
+            .addAction(0, "Salta", buildSecondPartActionPending(context, notifId, ACTION_SECOND_PART_SKIP, 3, cloudId, userId, mealTitle, extendedUnits, scheduledAtMillis))
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        }
+    }
+
+    internal fun showOverdueSecondPartNotification(
+        context: Context,
+        cloudId: String,
+        userId: String,
+        mealTitle: String,
+        extendedUnits: Double,
+        scheduledAtMillis: Long
+    ) {
+        ensureChannels(context)
+        val notifId = secondPartNotificationId(cloudId)
+        val contentPending = buildDiaryContentIntent(context, notifId)
+        val timeLabel = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(scheduledAtMillis))
+        val unitsLabel = BolusCalculator.formatUnits(extendedUnits)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_EXTENDED_BOLUS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Seconda parte bolo scaduta alle $timeLabel — l’hai fatta?")
+            .setContentText("$mealTitle ($unitsLabel) — conferma se l'hai somministrata o saltala.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentPending)
+            .addAction(0, "Fatto", buildSecondPartActionPending(context, notifId, ACTION_SECOND_PART_DONE, 1, cloudId, userId, mealTitle, extendedUnits, scheduledAtMillis))
+            .addAction(0, "Salta", buildSecondPartActionPending(context, notifId, ACTION_SECOND_PART_SKIP, 3, cloudId, userId, mealTitle, extendedUnits, scheduledAtMillis))
             .build()
 
         runCatching {
@@ -242,6 +437,39 @@ object ReminderScheduler {
         }
     }
 
+    internal fun showHypoRecheckNotification(
+        context: Context,
+        cloudId: String
+    ) {
+        ensureChannels(context)
+        val notifId = hypoRecheckNotificationId(cloudId)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_DIARY, true)
+            putExtra(EXTRA_OPEN_HYPO_RECHECK_CLOUD_ID, cloudId)
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_EXTENDED_BOLUS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Ricontrollo glicemia ipo (15 min)")
+            .setContentText("Tocca per registrare il nuovo valore nella stessa voce di diario.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentPending)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        }
+    }
+
     fun canScheduleExactAlarms(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -270,20 +498,63 @@ object ReminderScheduler {
         }
     }
 
-    private fun scheduleAlarmSafely(
+    private fun buildDiaryContentIntent(context: Context, notifId: Int): PendingIntent {
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_DIARY, true)
+        }
+        return PendingIntent.getActivity(
+            context,
+            notifId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildSecondPartActionPending(
+        context: Context,
+        notifId: Int,
+        action: String,
+        reqOffset: Int,
+        cloudId: String,
+        userId: String,
+        mealTitle: String,
+        extendedUnits: Double,
+        scheduledAtMillis: Long
+    ): PendingIntent {
+        val i = Intent(context, ReminderReceiver::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_CLOUD_ID, cloudId)
+            putExtra(EXTRA_USER_ID, userId)
+            putExtra(EXTRA_MEAL_TITLE, mealTitle)
+            putExtra(EXTRA_EXTENDED_UNITS, extendedUnits)
+            putExtra(EXTRA_SCHEDULED_AT_MILLIS, scheduledAtMillis)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notifId + reqOffset,
+            i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    internal fun scheduleAlarmSafely(
         alarmManager: AlarmManager,
         triggerAtMillis: Long,
         pendingIntent: PendingIntent
-    ) {
+    ): Boolean {
         val safeTrigger = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 1_000L)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (alarmManager.canScheduleExactAlarms()) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
+                true
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
+                false
             }
         } else {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, safeTrigger, pendingIntent)
+            true
         }
     }
 }

@@ -35,7 +35,8 @@ enum class SecondPartStatus(val labelIt: String) {
     PENDING("In attesa seconda parte"),
     DONE("Somministrata"),
     SNOOZED("Rimandata 15 min"),
-    SKIPPED("Saltata")
+    SKIPPED("Saltata"),
+    EXPIRED("Promemoria scaduto senza risposta")
 }
 
 enum class SecondPartAction {
@@ -221,6 +222,7 @@ data class TherapySettings(
     val carbRatioSchedules: List<CarbRatioSchedule> = emptyList(),
     val useInsulinPump: Boolean = false,
     val highDoseConfirmationThresholdUnits: Double = 10.0,
+    val antiStackingIobThresholdUnits: Double = 1.5,
     val enableTwoHourGlucoseReminder: Boolean = true,
     val extendedBolusPresets: List<ExtendedBolusPreset> = emptyList()
 ) {
@@ -466,6 +468,27 @@ object SecondPartOutcomeHelper {
         }
     }
 
+    fun markExpired(
+        entry: MealLogEntity,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MealLogEntity {
+        if (!entry.isExtendedBolus || entry.extendedUnits <= 0.0) return entry
+        if (entry.secondPartStatus == SecondPartStatus.DONE ||
+            entry.secondPartStatus == SecondPartStatus.SKIPPED ||
+            entry.secondPartStatus == SecondPartStatus.EXPIRED
+        ) {
+            return entry
+        }
+        val timeFmt = java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
+        val timeStr = timeFmt.format(java.util.Date(nowMillis))
+        val eventLabel = "Promemoria scaduto senza risposta (rilevato alle $timeStr)"
+        return entry.copy(
+            secondPartStatus = SecondPartStatus.EXPIRED,
+            secondPartActionAtMillis = nowMillis,
+            secondPartLog = appendEvent(entry.secondPartLog, eventLabel)
+        )
+    }
+
     fun parseHistoryLines(rawLog: String): List<String> =
         rawLog.split("|").map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -473,6 +496,58 @@ object SecondPartOutcomeHelper {
         val current = parseHistoryLines(existing)
         val combined = (current + event).takeLast(8)
         return combined.joinToString("|").take(500)
+    }
+}
+
+sealed interface ReminderRescheduleAction {
+    data class ScheduleSecondPart(val entry: MealLogEntity, val triggerAtMillis: Long) : ReminderRescheduleAction
+    data class NotifyOverdueUnder2h(val entry: MealLogEntity, val scheduledAtMillis: Long) : ReminderRescheduleAction
+    data class MarkExpiredOver2h(val entry: MealLogEntity) : ReminderRescheduleAction
+    data class ScheduleGlucose2h(val entry: MealLogEntity, val triggerAtMillis: Long) : ReminderRescheduleAction
+}
+
+object ReminderReschedulePlanner {
+    const val REPEAT_INTERVAL_MILLIS = 30 * 60_000L
+    const val OVERDUE_EXPIRATION_MILLIS = 2 * 3_600_000L
+    const val TWO_HOURS_MILLIS = 2 * 3_600_000L
+
+    fun shouldRepeatSecondPart(entry: MealLogEntity, nowMillis: Long): Boolean {
+        if (!entry.isPendingSecondPart()) return false
+        val scheduled = entry.secondPartScheduledAtMillis ?: return false
+        val overdueMillis = nowMillis - scheduled
+        return overdueMillis < OVERDUE_EXPIRATION_MILLIS
+    }
+
+    fun plan(
+        logs: List<MealLogEntity>,
+        nowMillis: Long
+    ): List<ReminderRescheduleAction> {
+        val actions = mutableListOf<ReminderRescheduleAction>()
+        logs.forEach { entry ->
+            if (entry.isPendingSecondPart()) {
+                val scheduled = entry.secondPartScheduledAtMillis
+                    ?: (entry.timestampMillis + entry.extendedDurationHours.coerceIn(1, 3) * 3_600_000L)
+                when {
+                    scheduled > nowMillis + 5_000L -> {
+                        actions.add(ReminderRescheduleAction.ScheduleSecondPart(entry, scheduled))
+                    }
+                    nowMillis - scheduled < OVERDUE_EXPIRATION_MILLIS -> {
+                        actions.add(ReminderRescheduleAction.NotifyOverdueUnder2h(entry, scheduled))
+                    }
+                    else -> {
+                        actions.add(ReminderRescheduleAction.MarkExpiredOver2h(entry))
+                    }
+                }
+            }
+
+            if (entry.twoHourReminderScheduled && entry.postMealGlucose2hMgDl == null) {
+                val glucose2hAt = entry.timestampMillis + TWO_HOURS_MILLIS
+                if (glucose2hAt > nowMillis + 5_000L) {
+                    actions.add(ReminderRescheduleAction.ScheduleGlucose2h(entry, glucose2hAt))
+                }
+            }
+        }
+        return actions
     }
 }
 
@@ -727,6 +802,8 @@ data class ActiveInsulinSummary(
     val totalActiveUnits: Double,
     val immediateActiveUnits: Double,
     val extendedActiveUnits: Double,
+    val programmedExtendedUnits: Double = 0.0,
+    val programmedExtendedCount: Int = 0,
     val durationHours: Int,
     val estimatedMinutesToZero: Long,
     val activeDoses: List<ActiveInsulinDoseContribution>,
@@ -940,14 +1017,79 @@ object ActiveInsulinCalculator {
             )
         }
 
+        val pendingProgrammedLogs = logs.filter { it.isPendingSecondPart() && it.effectiveExtendedUnits() > 0.0 }
+        val programmedExtUnits = pendingProgrammedLogs.sumOf { it.effectiveExtendedUnits() }
+
         return ActiveInsulinSummary(
             totalActiveUnits = (totalActive * 100.0).roundToInt() / 100.0,
             immediateActiveUnits = (immActive * 100.0).roundToInt() / 100.0,
             extendedActiveUnits = (extActive * 100.0).roundToInt() / 100.0,
+            programmedExtendedUnits = (programmedExtUnits * 100.0).roundToInt() / 100.0,
+            programmedExtendedCount = pendingProgrammedLogs.size,
             durationHours = clampedDurationHours,
             estimatedMinutesToZero = maxMinutesLeft,
             activeDoses = contributions,
             projectionPoints = projection
         )
     }
+}
+
+enum class StructuredMealNote(val labelIt: String) {
+    SPORT("Sport"),
+    ALCOL("Alcol"),
+    MALATTIA("Malattia");
+
+    companion object {
+        fun parse(raw: String): Set<StructuredMealNote> {
+            if (raw.isBlank()) return emptySet()
+            return raw.split(",")
+                .mapNotNull { token ->
+                    val cleaned = token.trim().uppercase(Locale.ROOT)
+                    entries.firstOrNull { it.name == cleaned }
+                }
+                .toSet()
+        }
+
+        fun serialize(notes: Set<StructuredMealNote>): String =
+            entries.filter { it in notes }.joinToString(",") { it.name }
+    }
+}
+
+data class AntiStackingWarning(
+    val activeIobUnits: Double,
+    val thresholdUnits: Double,
+    val remainingMinutes: Long
+)
+
+object AntiStackingEvaluator {
+    fun evaluate(
+        summary: ActiveInsulinSummary,
+        thresholdUnits: Double,
+        isCorrection: Boolean
+    ): AntiStackingWarning? {
+        if (!isCorrection) return null
+        val safeThreshold = thresholdUnits.coerceIn(0.1, 50.0)
+        return if (summary.totalActiveUnits > safeThreshold) {
+            AntiStackingWarning(
+                activeIobUnits = summary.totalActiveUnits,
+                thresholdUnits = safeThreshold,
+                remainingMinutes = summary.estimatedMinutesToZero
+            )
+        } else {
+            null
+        }
+    }
+}
+
+object HypoEventHelper {
+    const val RECHECK_DELAY_MILLIS = 15 * 60_000L
+
+    fun isValidHypoEntry(glucoseMgDl: Int?, carbsGrams: Int?): Boolean {
+        if (glucoseMgDl == null || glucoseMgDl !in 20..600) return false
+        if (carbsGrams != null && carbsGrams !in 0..200) return false
+        return true
+    }
+
+    fun formatRecheckCountdown(minutesRemaining: Long): String =
+        if (minutesRemaining <= 0L) "ora" else "tra $minutesRemaining min"
 }

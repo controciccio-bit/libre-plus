@@ -89,6 +89,15 @@ data class FirestoreMealLog(
     val carbsUncertaintyMinGrams: Long? = null,
     val carbsUncertaintyMaxGrams: Long? = null,
     val twoHourReminderScheduled: Boolean? = null,
+    // Fase 2–4 optional fields
+    val isHypoEvent: Boolean? = null,
+    val hypoTreatmentFood: String? = null,
+    val hypoTreatmentCarbsGrams: Long? = null,
+    val hypoRecheckGlucoseMgDl: Long? = null,
+    val hypoRecheckAtMillis: Long? = null,
+    val hypoRecheckReminderScheduled: Boolean? = null,
+    val structuredNotes: String? = null,
+    val predictedGlucose2hMgDl: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -131,7 +140,15 @@ data class FirestoreMealLog(
             postMealGlucose2hAtMillis = postMealGlucose2hAtMillis?.takeIf { it > 0L },
             carbsUncertaintyMinGrams = carbsUncertaintyMinGrams?.toInt()?.takeIf { it in 0..1000 },
             carbsUncertaintyMaxGrams = carbsUncertaintyMaxGrams?.toInt()?.takeIf { it in 0..1500 },
-            twoHourReminderScheduled = twoHourReminderScheduled ?: false
+            twoHourReminderScheduled = twoHourReminderScheduled ?: false,
+            isHypoEvent = isHypoEvent ?: false,
+            hypoTreatmentFood = hypoTreatmentFood.orEmpty().take(200),
+            hypoTreatmentCarbsGrams = hypoTreatmentCarbsGrams?.toInt()?.takeIf { it in 0..200 },
+            hypoRecheckGlucoseMgDl = hypoRecheckGlucoseMgDl?.toInt()?.takeIf { it in 20..600 },
+            hypoRecheckAtMillis = hypoRecheckAtMillis?.takeIf { it > 0L },
+            hypoRecheckReminderScheduled = hypoRecheckReminderScheduled ?: false,
+            structuredNotes = structuredNotes.orEmpty().take(100),
+            predictedGlucose2hMgDl = predictedGlucose2hMgDl?.toInt()?.takeIf { it in 20..600 }
         )
     }
 
@@ -212,6 +229,7 @@ data class FirestoreTherapySettings(
     // Optional personal safety, pump mode & extended bolus presets fields
     val useInsulinPump: Boolean? = null,
     val highDoseConfirmationThresholdUnits: Double? = null,
+    val antiStackingIobThresholdUnits: Double? = null,
     val enableTwoHourGlucoseReminder: Boolean? = null,
     val extendedBolusPresets: List<FirestoreExtendedBolusPreset> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -241,6 +259,8 @@ data class FirestoreTherapySettings(
             useInsulinPump = useInsulinPump ?: defaults.useInsulinPump,
             highDoseConfirmationThresholdUnits = (highDoseConfirmationThresholdUnits
                 ?: defaults.highDoseConfirmationThresholdUnits).coerceIn(1.0, 100.0),
+            antiStackingIobThresholdUnits = (antiStackingIobThresholdUnits
+                ?: defaults.antiStackingIobThresholdUnits).coerceIn(0.1, 50.0),
             enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
                 ?: defaults.enableTwoHourGlucoseReminder,
             extendedBolusPresets = cleanPresets

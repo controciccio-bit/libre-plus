@@ -223,31 +223,50 @@ fun ActiveInsulinScreen(
                             }
                         }
 
-                        if (summary.extendedActiveUnits > 0.0) {
+                        if (summary.extendedActiveUnits > 0.0 || summary.programmedExtendedUnits > 0.0) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = "Quota immediata: ${formatIobUnits(summary.immediateActiveUnits)}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                                if (summary.extendedActiveUnits > 0.0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "Imm. attiva: ${formatIobUnits(summary.immediateActiveUnits)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "Prol. attiva: ${formatIobUnits(summary.extendedActiveUnits)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
+                            }
+                            if (summary.programmedExtendedUnits > 0.0) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.weight(1f)
+                                    color = semantic.highContainer.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("iob_programmed_extended_banner")
                                 ) {
                                     Text(
-                                        text = "Quota prolungata: ${formatIobUnits(summary.extendedActiveUnits)}",
+                                        text = "Programmata (non ancora attiva): ${formatIobUnits(summary.programmedExtendedUnits)} (${summary.programmedExtendedCount} in attesa conferma Fatto)",
                                         style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = semantic.high,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                     )
                                 }
                             }

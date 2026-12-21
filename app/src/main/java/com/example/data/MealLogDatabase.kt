@@ -46,7 +46,17 @@ data class MealLogEntity(
     val postMealGlucose2hAtMillis: Long? = null,
     val carbsUncertaintyMinGrams: Int? = null,
     val carbsUncertaintyMaxGrams: Int? = null,
-    val twoHourReminderScheduled: Boolean = false
+    val twoHourReminderScheduled: Boolean = false,
+    // Fase 2–4 backward-compatible optional fields
+    val isHypoEvent: Boolean = false,
+    val hypoTreatmentFood: String = "",
+    val hypoTreatmentCarbsGrams: Int? = null,
+    val hypoRecheckGlucoseMgDl: Int? = null,
+    val hypoRecheckAtMillis: Long? = null,
+    val hypoRecheckReminderScheduled: Boolean = false,
+    val structuredNotes: String = "",
+    val predictedGlucose2hMgDl: Int? = null,
+    val syncPending: Boolean = false
 ) {
     fun effectiveImmediateUnits(): Double {
         if (!isExtendedBolus) return insulinUnits
@@ -112,11 +122,23 @@ interface MealLogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: MealLogEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(logs: List<MealLogEntity>)
+
     @Update
     suspend fun update(log: MealLogEntity)
 
+    @Query("DELETE FROM meal_logs WHERE cloudId = :cloudId")
+    suspend fun deleteByCloudId(cloudId: String)
+
+    @Query("DELETE FROM meal_logs WHERE cloudId != ''")
+    suspend fun deleteAllCloudSynced()
+
     @Query("DELETE FROM meal_logs WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("SELECT * FROM meal_logs WHERE syncPending = 1 ORDER BY timestampMillis ASC")
+    suspend fun getPendingSyncLogs(): List<MealLogEntity>
 
     @Query("DELETE FROM meal_logs")
     suspend fun deleteAll()
@@ -124,7 +146,7 @@ interface MealLogDao {
 
 @Database(
     entities = [MealLogEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(GlucoTypeConverters::class)
@@ -161,6 +183,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN isHypoEvent INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN hypoTreatmentFood TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN hypoTreatmentCarbsGrams INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN hypoRecheckGlucoseMgDl INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN hypoRecheckAtMillis INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN hypoRecheckReminderScheduled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN structuredNotes TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN predictedGlucose2hMgDl INTEGER")
+                db.execSQL("ALTER TABLE meal_logs ADD COLUMN syncPending INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -168,7 +204,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "glucopulse_local.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

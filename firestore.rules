@@ -52,7 +52,7 @@ service cloud.firestore {
              (!('extendedUnits' in data) || (data.extendedUnits is number && data.extendedUnits >= 0 && data.extendedUnits <= 200)) &&
              (!('extendedDurationHours' in data) || (data.extendedDurationHours is int && data.extendedDurationHours >= 0 && data.extendedDurationHours <= 3)) &&
              (!('secondPartScheduledAtMillis' in data) || (data.secondPartScheduledAtMillis is int && data.secondPartScheduledAtMillis > 0)) &&
-             (!('secondPartStatus' in data) || data.secondPartStatus in ['NOT_APPLICABLE', 'PENDING', 'DONE', 'SNOOZED', 'SKIPPED']) &&
+             (!('secondPartStatus' in data) || data.secondPartStatus in ['NOT_APPLICABLE', 'PENDING', 'DONE', 'SNOOZED', 'SKIPPED', 'EXPIRED']) &&
              (!('secondPartActionAtMillis' in data) || (data.secondPartActionAtMillis is int && data.secondPartActionAtMillis > 0)) &&
              (!('secondPartLog' in data) || (data.secondPartLog is string && data.secondPartLog.size() <= 500)) &&
              (!('deliveryModeUsed' in data) || data.deliveryModeUsed in ['PEN', 'PUMP']) &&
@@ -61,6 +61,14 @@ service cloud.firestore {
              (!('carbsUncertaintyMinGrams' in data) || (data.carbsUncertaintyMinGrams is int && data.carbsUncertaintyMinGrams >= 0 && data.carbsUncertaintyMinGrams <= 1000)) &&
              (!('carbsUncertaintyMaxGrams' in data) || (data.carbsUncertaintyMaxGrams is int && data.carbsUncertaintyMaxGrams >= 0 && data.carbsUncertaintyMaxGrams <= 1500)) &&
              (!('twoHourReminderScheduled' in data) || data.twoHourReminderScheduled is bool) &&
+             (!('isHypoEvent' in data) || data.isHypoEvent is bool) &&
+             (!('hypoTreatmentFood' in data) || (data.hypoTreatmentFood is string && data.hypoTreatmentFood.size() <= 200)) &&
+             (!('hypoTreatmentCarbsGrams' in data) || (data.hypoTreatmentCarbsGrams is int && data.hypoTreatmentCarbsGrams >= 0 && data.hypoTreatmentCarbsGrams <= 200)) &&
+             (!('hypoRecheckGlucoseMgDl' in data) || (data.hypoRecheckGlucoseMgDl is int && data.hypoRecheckGlucoseMgDl >= 20 && data.hypoRecheckGlucoseMgDl <= 600)) &&
+             (!('hypoRecheckAtMillis' in data) || (data.hypoRecheckAtMillis is int && data.hypoRecheckAtMillis > 0)) &&
+             (!('hypoRecheckReminderScheduled' in data) || data.hypoRecheckReminderScheduled is bool) &&
+             (!('structuredNotes' in data) || (data.structuredNotes is string && data.structuredNotes.size() <= 100)) &&
+             (!('predictedGlucose2hMgDl' in data) || (data.predictedGlucose2hMgDl is int && data.predictedGlucose2hMgDl >= 20 && data.predictedGlucose2hMgDl <= 600)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -138,6 +146,11 @@ service cloud.firestore {
                data.highDoseConfirmationThresholdUnits >= 1 &&
                data.highDoseConfirmationThresholdUnits <= 100
              )) &&
+             (!('antiStackingIobThresholdUnits' in data) || (
+               data.antiStackingIobThresholdUnits is number &&
+               data.antiStackingIobThresholdUnits >= 0.1 &&
+               data.antiStackingIobThresholdUnits <= 50
+             )) &&
              (!('enableTwoHourGlucoseReminder' in data) || data.enableTwoHourGlucoseReminder is bool) &&
              (!('extendedBolusPresets' in data) || (
                data.extendedBolusPresets is list &&
@@ -196,6 +209,14 @@ service cloud.firestore {
                          'carbsUncertaintyMinGrams',
                          'carbsUncertaintyMaxGrams',
                          'twoHourReminderScheduled',
+                         'isHypoEvent',
+                         'hypoTreatmentFood',
+                         'hypoTreatmentCarbsGrams',
+                         'hypoRecheckGlucoseMgDl',
+                         'hypoRecheckAtMillis',
+                         'hypoRecheckReminderScheduled',
+                         'structuredNotes',
+                         'predictedGlucose2hMgDl',
                          'createdAt',
                          'updatedAt'
                        ]) &&
@@ -230,6 +251,14 @@ service cloud.firestore {
                          'carbsUncertaintyMinGrams',
                          'carbsUncertaintyMaxGrams',
                          'twoHourReminderScheduled',
+                         'isHypoEvent',
+                         'hypoTreatmentFood',
+                         'hypoTreatmentCarbsGrams',
+                         'hypoRecheckGlucoseMgDl',
+                         'hypoRecheckAtMillis',
+                         'hypoRecheckReminderScheduled',
+                         'structuredNotes',
+                         'predictedGlucose2hMgDl',
                          'updatedAt'
                        ]);
 
@@ -264,6 +293,7 @@ service cloud.firestore {
                          'carbRatioSchedules',
                          'useInsulinPump',
                          'highDoseConfirmationThresholdUnits',
+                         'antiStackingIobThresholdUnits',
                          'enableTwoHourGlucoseReminder',
                          'extendedBolusPresets',
                          'createdAt',
@@ -286,6 +316,7 @@ service cloud.firestore {
                          'carbRatioSchedules',
                          'useInsulinPump',
                          'highDoseConfirmationThresholdUnits',
+                         'antiStackingIobThresholdUnits',
                          'enableTwoHourGlucoseReminder',
                          'extendedBolusPresets',
                          'updatedAt'

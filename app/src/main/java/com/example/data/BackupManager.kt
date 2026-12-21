@@ -18,10 +18,15 @@ data class GlucoPulseBackupPayload(
     val schemaVersion: Int,
     val exportedAtMillis: Long,
     val settings: TherapySettings,
-    val mealLogs: List<MealLogEntity>
+    val mealLogs: List<MealLogEntity>,
+    val favoriteMeals: List<FavoriteMeal> = emptyList(),
+    val parameterHistoryRaw: String? = null
 ) {
     val summaryIt: String
-        get() = "${mealLogs.size} voci di diario, ${settings.carbRatioSchedules.size} fasce orarie, ${settings.extendedBolusPresets.size} preimpostazioni personalizzate"
+        get() = buildString {
+            append("${mealLogs.size} voci di diario, ${settings.carbRatioSchedules.size} fasce orarie, ${settings.extendedBolusPresets.size} preimpostazioni personalizzate")
+            if (favoriteMeals.isNotEmpty()) append(", ${favoriteMeals.size} pasti preferiti")
+        }
 }
 
 object BackupManager {
@@ -31,7 +36,9 @@ object BackupManager {
     fun exportBackupJson(
         settings: TherapySettings,
         logs: List<MealLogEntity>,
-        exportedAtMillis: Long = System.currentTimeMillis()
+        exportedAtMillis: Long = System.currentTimeMillis(),
+        favoriteMeals: List<FavoriteMeal> = emptyList(),
+        parameterHistoryRaw: String? = null
     ): String {
         val root = linkedMapOf<String, Any?>(
             "app" to APP_SIGNATURE,
@@ -40,6 +47,12 @@ object BackupManager {
             "settings" to encodeSettings(settings),
             "mealLogs" to encodeMealLogs(logs)
         )
+        if (favoriteMeals.isNotEmpty()) {
+            root["favoriteMeals"] = FavoriteMealsCodec.encodeAsList(favoriteMeals)
+        }
+        if (!parameterHistoryRaw.isNullOrBlank()) {
+            root["parameterHistoryRaw"] = parameterHistoryRaw
+        }
         return MiniJson.encode(root, pretty = true)
     }
 
@@ -67,11 +80,16 @@ object BackupManager {
                 ?: throw IllegalArgumentException("Sezione diario mancante nel backup.")
             val logs = decodeMealLogs(logsArr)
 
+            val favoriteMeals = FavoriteMealsCodec.decodeList(root.optArray("favoriteMeals"))
+            val parameterHistoryRaw = root.optString("parameterHistoryRaw").takeIf { it.isNotBlank() }
+
             GlucoPulseBackupPayload(
                 schemaVersion = version,
                 exportedAtMillis = exportedAt,
                 settings = settings,
-                mealLogs = logs
+                mealLogs = logs,
+                favoriteMeals = favoriteMeals,
+                parameterHistoryRaw = parameterHistoryRaw
             )
         }
     }
@@ -85,6 +103,7 @@ object BackupManager {
         "insulinDurationHours" to settings.insulinDurationHours,
         "useInsulinPump" to settings.useInsulinPump,
         "highDoseConfirmationThresholdUnits" to settings.highDoseConfirmationThresholdUnits,
+        "antiStackingIobThresholdUnits" to settings.antiStackingIobThresholdUnits,
         "enableTwoHourGlucoseReminder" to settings.enableTwoHourGlucoseReminder,
         "carbRatioSchedules" to settings.carbRatioSchedules.take(CarbRatioSchedule.MAX_SCHEDULES).map { slot ->
             linkedMapOf<String, Any?>(
@@ -132,6 +151,8 @@ object BackupManager {
         val usePump = obj.optBoolean("useInsulinPump", false)
         val highThreshold = obj.optDouble("highDoseConfirmationThresholdUnits", 10.0)
             .takeIf { !it.isNaN() }?.coerceIn(1.0, 100.0) ?: 10.0
+        val antiStacking = obj.optDouble("antiStackingIobThresholdUnits", 1.5)
+            .takeIf { !it.isNaN() }?.coerceIn(0.1, 50.0) ?: 1.5
         val reminder2h = obj.optBoolean("enableTwoHourGlucoseReminder", true)
 
         val schedules = mutableListOf<CarbRatioSchedule>()
@@ -187,6 +208,7 @@ object BackupManager {
             carbRatioSchedules = schedules.sortedBy { it.startMinutes },
             useInsulinPump = usePump,
             highDoseConfirmationThresholdUnits = highThreshold,
+            antiStackingIobThresholdUnits = antiStacking,
             enableTwoHourGlucoseReminder = reminder2h,
             extendedBolusPresets = presets
         )
@@ -219,6 +241,14 @@ object BackupManager {
             log.postMealGlucose2hAtMillis?.let { put("postMealGlucose2hAtMillis", it) }
             log.carbsUncertaintyMinGrams?.let { put("carbsUncertaintyMinGrams", it) }
             log.carbsUncertaintyMaxGrams?.let { put("carbsUncertaintyMaxGrams", it) }
+            if (log.isHypoEvent) put("isHypoEvent", true)
+            if (log.hypoTreatmentFood.isNotBlank()) put("hypoTreatmentFood", log.hypoTreatmentFood)
+            log.hypoTreatmentCarbsGrams?.let { put("hypoTreatmentCarbsGrams", it) }
+            log.hypoRecheckGlucoseMgDl?.let { put("hypoRecheckGlucoseMgDl", it) }
+            log.hypoRecheckAtMillis?.let { put("hypoRecheckAtMillis", it) }
+            if (log.hypoRecheckReminderScheduled) put("hypoRecheckReminderScheduled", true)
+            if (log.structuredNotes.isNotBlank()) put("structuredNotes", log.structuredNotes)
+            log.predictedGlucose2hMgDl?.let { put("predictedGlucose2hMgDl", it) }
         }
     }
 
@@ -267,7 +297,15 @@ object BackupManager {
                     postMealGlucose2hAtMillis = obj.optLongOrNull("postMealGlucose2hAtMillis")?.takeIf { it > 0L },
                     carbsUncertaintyMinGrams = obj.optIntOrNull("carbsUncertaintyMinGrams")?.takeIf { it in 0..1000 },
                     carbsUncertaintyMaxGrams = obj.optIntOrNull("carbsUncertaintyMaxGrams")?.takeIf { it in 0..1500 },
-                    twoHourReminderScheduled = obj.optBoolean("twoHourReminderScheduled", false)
+                    twoHourReminderScheduled = obj.optBoolean("twoHourReminderScheduled", false),
+                    isHypoEvent = obj.optBoolean("isHypoEvent", false),
+                    hypoTreatmentFood = obj.optString("hypoTreatmentFood").trim().take(200),
+                    hypoTreatmentCarbsGrams = obj.optIntOrNull("hypoTreatmentCarbsGrams")?.takeIf { it in 0..200 },
+                    hypoRecheckGlucoseMgDl = obj.optIntOrNull("hypoRecheckGlucoseMgDl")?.takeIf { it in 20..600 },
+                    hypoRecheckAtMillis = obj.optLongOrNull("hypoRecheckAtMillis")?.takeIf { it > 0L },
+                    hypoRecheckReminderScheduled = obj.optBoolean("hypoRecheckReminderScheduled", false),
+                    structuredNotes = obj.optString("structuredNotes").trim().take(100),
+                    predictedGlucose2hMgDl = obj.optIntOrNull("predictedGlucose2hMgDl")?.takeIf { it in 20..600 }
                 )
             )
         }
@@ -298,7 +336,14 @@ object DiaryCsvExporter {
             "storico_seconda_parte",
             "glicemia_iniziale_mgdl",
             "glicemia_2h_mgdl",
+            "glicemia_prevista_2h_mgdl",
             "orario_glicemia_2h",
+            "evento_ipo",
+            "correzione_ipo",
+            "cho_ipo_g",
+            "glicemia_ricontrollo_15m_mgdl",
+            "orario_ricontrollo_15m",
+            "note_strutturate",
             "nota"
         ).joinToString(",")
 
@@ -329,7 +374,14 @@ object DiaryCsvExporter {
                     log.secondPartLog,
                     log.glucoseMgDl?.toString().orEmpty(),
                     log.postMealGlucose2hMgDl?.toString().orEmpty(),
+                    log.predictedGlucose2hMgDl?.toString().orEmpty(),
                     log.postMealGlucose2hAtMillis?.let { isoFmt.format(Date(it)) }.orEmpty(),
+                    if (log.isHypoEvent) "si" else "no",
+                    log.hypoTreatmentFood,
+                    log.hypoTreatmentCarbsGrams?.toString().orEmpty(),
+                    log.hypoRecheckGlucoseMgDl?.toString().orEmpty(),
+                    log.hypoRecheckAtMillis?.let { isoFmt.format(Date(it)) }.orEmpty(),
+                    log.structuredNotes,
                     log.note
                 ).joinToString(",") { escapeCsv(it) }
                 appendLine(row)

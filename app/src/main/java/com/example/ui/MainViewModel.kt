@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.FoodInsulinAiAdvisor
 import com.example.ai.ImageBitmapHelper
 import com.example.ai.MealAnalysisUiState
+import com.example.data.AutoBackupCodec
 import com.example.data.BackupManager
 import com.example.data.BolusCalculator
 import com.example.data.BolusDeliveryMode
@@ -17,11 +18,20 @@ import com.example.data.DoseCategory
 import com.example.data.ExtendedBolusPreset
 import com.example.data.ExtendedBolusPresets
 import com.example.data.ExtendedBolusSplit
+import com.example.data.FavoriteMeal
 import com.example.data.GlucoPulseBackupPayload
 import com.example.data.GlucoPulseRepository
 import com.example.data.GlucoseUnit
 import com.example.data.MealLogEntity
+import com.example.data.ParameterChangeCodec
+import com.example.data.ParameterChangeEntry
+import com.example.data.ParameterChangeTracker
+import com.example.data.PdfReportGenerator
 import com.example.data.PenRoundingStep
+import com.example.data.SensorImportParser
+import com.example.data.SensorReading
+import com.example.widget.GlucoPulseWidgetProvider
+import java.io.File
 import com.example.data.SecondPartAction
 import com.example.data.SecondPartOutcomeHelper
 import com.example.data.SecondPartStatus
@@ -47,7 +57,13 @@ data class GlucoUiState(
     val analysisState: MealAnalysisUiState = MealAnalysisUiState.Idle,
     val snackbarMessage: String? = null,
     val isSyncLoading: Boolean = true,
-    val syncErrorMessage: String? = null
+    val syncErrorMessage: String? = null,
+    val exactAlarmDenied: Boolean = false,
+    val isOnline: Boolean = true,
+    val favoriteMeals: List<FavoriteMeal> = emptyList(),
+    val parameterHistory: List<ParameterChangeEntry> = emptyList(),
+    val lastAutoBackupMillis: Long = 0L,
+    val sensorReadings: List<SensorReading> = emptyList()
 )
 
 private sealed interface StreamSlice<out T> {
@@ -72,6 +88,8 @@ class MainViewModel(
     private val _selectedFromCamera = MutableStateFlow(false)
     private val _analysisState = MutableStateFlow<MealAnalysisUiState>(MealAnalysisUiState.Idle)
     private val _snackbarMessage = MutableStateFlow<String?>(null)
+    private val _exactAlarmDenied = MutableStateFlow(!ReminderScheduler.canScheduleExactAlarms(appContext))
+    private val _isOnline = MutableStateFlow(com.example.data.NetworkStatusHelper.isOnline(appContext))
 
     private val settingsSliceFlow: StateFlow<StreamSlice<TherapySettings>> =
         repository.observeUserSettings(currentUserId)
@@ -109,6 +127,54 @@ class MainViewModel(
                 initialValue = StreamSlice.Loading
             )
 
+    private val favoriteMealsFlow: StateFlow<List<FavoriteMeal>> =
+        repository.preferences.favoriteMealsFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val parameterHistoryFlow: StateFlow<List<ParameterChangeEntry>> =
+        repository.preferences.parameterHistoryRawFlow
+            .map { ParameterChangeCodec.decode(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = emptyList()
+            )
+
+    private val lastAutoBackupMillisFlow: StateFlow<Long> =
+        repository.preferences.lastAutoBackupMillisFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = 0L
+        )
+
+    private val sensorReadingsFlow: StateFlow<List<SensorReading>> =
+        repository.preferences.sensorReadingsRawFlow
+            .map { SensorImportParser.decode(it) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = emptyList()
+            )
+
+    private data class LocalExtras(
+        val favorites: List<FavoriteMeal>,
+        val history: List<ParameterChangeEntry>,
+        val lastAutoBackupMillis: Long,
+        val sensorReadings: List<SensorReading>
+    )
+
+    private val localExtrasFlow = combine(
+        favoriteMealsFlow,
+        parameterHistoryFlow,
+        lastAutoBackupMillisFlow,
+        sensorReadingsFlow
+    ) { favorites, history, lastBackup, sensor ->
+        LocalExtras(favorites, history, lastBackup, sensor)
+    }
+
     private val photoStateFlow = combine(_selectedPhotoBitmap, _selectedFromCamera) { bmp, cam ->
         bmp to cam
     }
@@ -116,16 +182,28 @@ class MainViewModel(
     private val interactionStateFlow = combine(
         photoStateFlow,
         _analysisState,
-        _snackbarMessage
-    ) { photo, aiState, snackbar ->
-        Triple(photo, aiState, snackbar)
+        _snackbarMessage,
+        _exactAlarmDenied,
+        _isOnline
+    ) { photo, aiState, snackbar, alarmDenied, online ->
+        InteractionState(photo.first, photo.second, aiState, snackbar, alarmDenied, online)
     }
+
+    private data class InteractionState(
+        val photo: Bitmap?,
+        val fromCamera: Boolean,
+        val analysisState: MealAnalysisUiState,
+        val snackbar: String?,
+        val exactAlarmDenied: Boolean,
+        val isOnline: Boolean
+    )
 
     val uiState: StateFlow<GlucoUiState> = combine(
         settingsSliceFlow,
         logsSliceFlow,
-        interactionStateFlow
-    ) { settingsSlice, logsSlice, interaction ->
+        interactionStateFlow,
+        localExtrasFlow
+    ) { settingsSlice, logsSlice, interaction, extras ->
         val settings = (settingsSlice as? StreamSlice.Data)?.value ?: TherapySettings()
         val logs = (logsSlice as? StreamSlice.Data)?.value ?: emptyList()
         val syncLoading = settingsSlice is StreamSlice.Loading || logsSlice is StreamSlice.Loading
@@ -135,17 +213,26 @@ class MainViewModel(
         GlucoUiState(
             settings = settings,
             mealLogs = logs,
-            selectedPhotoBitmap = interaction.first.first,
-            selectedFromCamera = interaction.first.second,
-            analysisState = interaction.second,
-            snackbarMessage = interaction.third,
+            selectedPhotoBitmap = interaction.photo,
+            selectedFromCamera = interaction.fromCamera,
+            analysisState = interaction.analysisState,
+            snackbarMessage = interaction.snackbar,
             isSyncLoading = syncLoading,
-            syncErrorMessage = syncError
+            syncErrorMessage = syncError,
+            exactAlarmDenied = interaction.exactAlarmDenied,
+            isOnline = interaction.isOnline,
+            favoriteMeals = extras.favorites,
+            parameterHistory = extras.history,
+            lastAutoBackupMillis = extras.lastAutoBackupMillis,
+            sensorReadings = extras.sensorReadings
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = GlucoUiState()
+        initialValue = GlucoUiState(
+            exactAlarmDenied = !ReminderScheduler.canScheduleExactAlarms(appContext),
+            isOnline = com.example.data.NetworkStatusHelper.isOnline(appContext)
+        )
     )
 
     init {
@@ -161,6 +248,33 @@ class MainViewModel(
                             "$migratedCount voci locali sincronizzate nel tuo account cloud."
                     }
                 }
+            runCatching {
+                val synced = repository.syncPendingLocalLogs(currentUserId)
+                if (synced > 0) {
+                    _snackbarMessage.value = "$synced voci salvate offline sincronizzate nel cloud."
+                }
+            }
+            runCatching {
+                val allExact = ReminderScheduler.rescheduleAllFromLocalDb(appContext, currentUserId)
+                _exactAlarmDenied.value = !allExact
+            }
+        }
+    }
+
+    fun refreshExactAlarmStatus() {
+        _exactAlarmDenied.value = !ReminderScheduler.canScheduleExactAlarms(appContext)
+        val online = com.example.data.NetworkStatusHelper.isOnline(appContext)
+        val cameOnline = online && !_isOnline.value
+        _isOnline.value = online
+        if (cameOnline) {
+            viewModelScope.launch {
+                runCatching {
+                    val synced = repository.syncPendingLocalLogs(currentUserId)
+                    if (synced > 0) {
+                        _snackbarMessage.value = "$synced voci salvate offline sincronizzate nel cloud."
+                    }
+                }
+            }
         }
     }
 
@@ -199,6 +313,15 @@ class MainViewModel(
             return
         }
 
+        val online = com.example.data.NetworkStatusHelper.isOnline(appContext)
+        _isOnline.value = online
+        if (!online) {
+            _analysisState.value = MealAnalysisUiState.Error(
+                "Sei offline: solo l'analisi AI richiede internet. Inserisci i carboidrati manualmente qui sopra per calcolare la dose."
+            )
+            return
+        }
+
         val currentSettings = uiState.value.settings
         val trimmedGlucose = glucoseRaw.trim()
         val parsedGlucoseMgDl = if (trimmedGlucose.isNotEmpty()) {
@@ -232,16 +355,80 @@ class MainViewModel(
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Meal AI analysis timed out", e)
                 _analysisState.value = MealAnalysisUiState.Error(
-                    "Tempo scaduto durante l'analisi del pasto. Riprova tra poco."
+                    FoodInsulinAiAdvisor.UNAVAILABLE_AI_MESSAGE
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Meal AI analysis failed", e)
-                val friendlyMessage = e.localizedMessage ?: "Errore durante l'analisi AI del pasto."
+                val friendlyMessage = e.localizedMessage?.takeIf {
+                    it.contains("carboidrati manualmente", ignoreCase = true) ||
+                        it.contains("Valore glicemia", ignoreCase = true) ||
+                        it.contains("Scatta o carica", ignoreCase = true)
+                } ?: FoodInsulinAiAdvisor.UNAVAILABLE_AI_MESSAGE
                 _analysisState.value = MealAnalysisUiState.Error(friendlyMessage)
             }
         }
+    }
+
+    fun calculateManualMealEstimate(
+        mealTitle: String,
+        carbsGrams: Int,
+        glucoseRaw: String,
+        extraNote: String
+    ) {
+        val safeCarbs = carbsGrams.coerceIn(0, 600)
+        if (safeCarbs <= 0) {
+            _snackbarMessage.value = "Inserisci un valore valido di carboidrati (g)."
+            return
+        }
+        val settings = uiState.value.settings
+        val trimmedGlucose = glucoseRaw.trim()
+        val parsedGlucoseMgDl = if (trimmedGlucose.isNotEmpty()) {
+            val parsed = BolusCalculator.parseGlucoseInputToMgDl(trimmedGlucose, settings.glucoseUnit)
+            if (parsed == null) {
+                _snackbarMessage.value = "Valore glicemia non valido (${settings.glucoseUnit.unitLabel})."
+                return
+            }
+            parsed
+        } else null
+
+        val targetMgDl = settings.resolveTargetGlucoseForTimestamp()
+        val estimate = BolusCalculator.calculateReference(
+            carbsGrams = safeCarbs.toDouble(),
+            currentGlucoseMgDl = parsedGlucoseMgDl,
+            settings = settings
+        )
+        val baseline = parsedGlucoseMgDl ?: targetMgDl
+        val curve = com.example.data.GlycemicCurveEstimator.buildFallbackCurve(
+            carbsGrams = safeCarbs,
+            baselineMgDl = baseline,
+            speedLabel = "Medio"
+        )
+        val warnings = mutableListOf<String>()
+        if (parsedGlucoseMgDl != null && BolusCalculator.isHypoglycemia(parsedGlucoseMgDl)) {
+            warnings.add("Attenzione: glicemia attuale in zona ipoglicemia. Nessuna quota di correzione aggiunta.")
+        } else if (parsedGlucoseMgDl != null && parsedGlucoseMgDl < targetMgDl) {
+            warnings.add("Glicemia sotto il target ($targetMgDl mg/dL): nessuna quota di correzione aggiunta.")
+        }
+        val title = mealTitle.trim().ifBlank { "Pasto manuale ($safeCarbs g)" }
+        _analysisState.value = MealAnalysisUiState.Success(
+            com.example.ai.MealAnalysisResult(
+                mealTitle = title,
+                recognizedFoods = listOf(com.example.ai.RecognizedFoodItem(title, safeCarbs)),
+                totalCarbsGrams = safeCarbs,
+                confidenceLabel = "Manuale",
+                mealUnits = estimate.mealUnits,
+                correctionUnits = estimate.correctionUnits,
+                suggestedUnits = estimate.totalRoundedUnits,
+                glycemicSpeedLabel = "Medio",
+                explanationIt = "Calcolo manuale con I:C 1:${settings.resolveCarbRatioForTimestamp()}g, ISF ${settings.resolveCorrectionFactorForTimestamp()} e target $targetMgDl mg/dL.",
+                warningsIt = warnings,
+                predictedCurvePoints = curve,
+                usedDefaultBaseline = parsedGlucoseMgDl == null,
+                carbsUncertainty = BolusCalculator.computeCarbUncertaintyRange(safeCarbs, "Alta")
+            )
+        )
     }
 
     fun saveAnalyzedMealLog(
@@ -254,7 +441,9 @@ class MainViewModel(
         extendedSplit: ExtendedBolusSplit?,
         carbsUncertaintyMin: Int?,
         carbsUncertaintyMax: Int?,
-        scheduleTwoHourReminder: Boolean
+        scheduleTwoHourReminder: Boolean,
+        structuredNotes: String = "",
+        predictedGlucose2hMgDl: Int? = null
     ) {
         val currentSettings = uiState.value.settings
         val glucoseMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, currentSettings.glucoseUnit)
@@ -290,15 +479,19 @@ class MainViewModel(
             deliveryModeUsed = deliveryMode,
             carbsUncertaintyMinGrams = carbsUncertaintyMin,
             carbsUncertaintyMaxGrams = carbsUncertaintyMax,
-            twoHourReminderScheduled = scheduleTwoHourReminder
+            twoHourReminderScheduled = scheduleTwoHourReminder,
+            structuredNotes = structuredNotes,
+            predictedGlucose2hMgDl = predictedGlucose2hMgDl
         )
 
         viewModelScope.launch {
             repository.saveMealLog(entity)
                 .onSuccess { cloudId ->
+                    GlucoPulseWidgetProvider.requestUpdate(appContext)
                     // Schedule local notifications cleanly when needed
+                    var usedFallback = false
                     if (isExt && deliveryMode == BolusDeliveryMode.PEN) {
-                        ReminderScheduler.scheduleSecondPartReminder(
+                        val exact = ReminderScheduler.scheduleSecondPartReminder(
                             context = appContext,
                             cloudId = cloudId,
                             userId = currentUserId,
@@ -306,16 +499,19 @@ class MainViewModel(
                             extendedUnits = extendedSplit!!.extendedUnits,
                             triggerAtMillis = extendedSplit.scheduledSecondPartAtMillis
                         )
+                        if (!exact) usedFallback = true
                     }
                     if (scheduleTwoHourReminder) {
-                        ReminderScheduler.scheduleTwoHourGlucoseReminder(
+                        val exact = ReminderScheduler.scheduleTwoHourGlucoseReminder(
                             context = appContext,
                             cloudId = cloudId,
                             userId = currentUserId,
                             mealTitle = title,
                             mealTimestampMillis = nowMillis
                         )
+                        if (!exact) usedFallback = true
                     }
+                    _exactAlarmDenied.value = usedFallback || !ReminderScheduler.canScheduleExactAlarms(appContext)
 
                     _analysisState.value = MealAnalysisUiState.Idle
                     _selectedPhotoBitmap.value = null
@@ -345,7 +541,8 @@ class MainViewModel(
         glucoseRaw: String,
         note: String,
         timestampMillis: Long = System.currentTimeMillis(),
-        clearAnalysisAfterSave: Boolean = true
+        clearAnalysisAfterSave: Boolean = true,
+        structuredNotes: String = ""
     ) {
         val currentSettings = uiState.value.settings
         val glucoseMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, currentSettings.glucoseUnit)
@@ -359,18 +556,20 @@ class MainViewModel(
                 glucoseMgDl = glucoseMgDl,
                 usedCamera = _selectedFromCamera.value,
                 note = note,
-                timestampMillis = timestampMillis
+                timestampMillis = timestampMillis,
+                structuredNotes = structuredNotes
             ).onSuccess {
+                GlucoPulseWidgetProvider.requestUpdate(appContext)
                 if (clearAnalysisAfterSave) {
                     _analysisState.value = MealAnalysisUiState.Idle
                     _selectedPhotoBitmap.value = null
                     _selectedFromCamera.value = false
                 }
                 _snackbarMessage.value =
-                    "Salvato nel cloud: ${BolusCalculator.formatUnits(insulinUnits)}"
+                    "Salvato nel diario: ${BolusCalculator.formatUnits(insulinUnits)}"
             }.onFailure { err ->
                 _snackbarMessage.value =
-                    err.localizedMessage ?: "Errore nel salvataggio nel cloud."
+                    err.localizedMessage ?: "Errore nel salvataggio nel diario."
             }
         }
     }
@@ -380,6 +579,7 @@ class MainViewModel(
             val now = System.currentTimeMillis()
             repository.recordSecondPartOutcome(entry, action, now)
                 .onSuccess { updated ->
+                    GlucoPulseWidgetProvider.requestUpdate(appContext)
                     when (action) {
                         SecondPartAction.MARK_DONE, SecondPartAction.SKIP -> {
                             ReminderScheduler.cancelSecondPartReminder(appContext, entry.cloudId)
@@ -437,7 +637,8 @@ class MainViewModel(
         glucoseRaw: String,
         note: String,
         timestampMillis: Long,
-        postMealGlucose2hRaw: String = ""
+        postMealGlucose2hRaw: String = "",
+        structuredNotes: String = originalEntry.structuredNotes
     ) {
         val currentSettings = uiState.value.settings
         val glucoseMgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, currentSettings.glucoseUnit)
@@ -463,10 +664,12 @@ class MainViewModel(
                     note = note,
                     timestampMillis = timestampMillis,
                     postMealGlucose2hMgDl = post2hMgDl,
-                    postMealGlucose2hAtMillis = post2hAt
+                    postMealGlucose2hAtMillis = post2hAt,
+                    structuredNotes = structuredNotes
                 )
             ).onSuccess {
-                _snackbarMessage.value = "Annotazione aggiornata nel cloud."
+                GlucoPulseWidgetProvider.requestUpdate(appContext)
+                _snackbarMessage.value = "Annotazione aggiornata."
             }.onFailure { err ->
                 _snackbarMessage.value =
                     err.localizedMessage ?: "Errore durante l'aggiornamento della voce."
@@ -479,7 +682,10 @@ class MainViewModel(
         ReminderScheduler.cancelTwoHourGlucoseReminder(appContext, entry.cloudId)
         viewModelScope.launch {
             repository.deleteLog(entry)
-                .onSuccess { _snackbarMessage.value = "Voce eliminata." }
+                .onSuccess {
+                    GlucoPulseWidgetProvider.requestUpdate(appContext)
+                    _snackbarMessage.value = "Voce eliminata."
+                }
                 .onFailure { err ->
                     _snackbarMessage.value = err.localizedMessage ?: "Errore durante l'eliminazione."
                 }
@@ -493,7 +699,10 @@ class MainViewModel(
         }
         viewModelScope.launch {
             repository.clearAllLogs()
-                .onSuccess { _snackbarMessage.value = "Diario svuotato." }
+                .onSuccess {
+                    GlucoPulseWidgetProvider.requestUpdate(appContext)
+                    _snackbarMessage.value = "Diario svuotato."
+                }
                 .onFailure { err ->
                     _snackbarMessage.value = err.localizedMessage ?: "Errore durante lo svuotamento del diario."
                 }
@@ -501,8 +710,11 @@ class MainViewModel(
     }
 
     fun setInsulinDurationHours(hours: Int) {
+        val oldSettings = uiState.value.settings
+        val newSettings = oldSettings.copy(insulinDurationHours = hours.coerceIn(3, 6))
         viewModelScope.launch {
             repository.setInsulinDurationHours(hours)
+                .onSuccess { recordParameterDiff(oldSettings, newSettings) }
                 .onFailure { err ->
                     _snackbarMessage.value = err.localizedMessage ?: "Impossibile aggiornare la durata insulina."
                 }
@@ -521,6 +733,15 @@ class MainViewModel(
             _snackbarMessage.value = "Inserisci valori positivi validi."
             return
         }
+        val oldSettings = uiState.value.settings
+        val newSettings = oldSettings.copy(
+            carbRatioGramsPerUnit = carbRatioGramsPerUnit,
+            correctionFactorMgDlPerUnit = correctionFactorMgDlPerUnit,
+            targetGlucoseMgDl = targetGlucoseMgDl,
+            roundingStep = roundingStep,
+            glucoseUnit = glucoseUnit,
+            carbRatioSchedules = carbRatioSchedules
+        )
         viewModelScope.launch {
             repository.saveParameters(
                 carbRatioGramsPerUnit = carbRatioGramsPerUnit,
@@ -530,24 +751,105 @@ class MainViewModel(
                 glucoseUnit = glucoseUnit,
                 carbRatioSchedules = carbRatioSchedules
             ).onSuccess {
-                _snackbarMessage.value = "Parametri salvati e sincronizzati nel cloud."
+                recordParameterDiff(oldSettings, newSettings)
+                _snackbarMessage.value = "Parametri salvati e sincronizzati."
             }.onFailure { err ->
-                _snackbarMessage.value = err.localizedMessage ?: "Errore salvataggio parametri nel cloud."
+                _snackbarMessage.value = err.localizedMessage ?: "Errore salvataggio parametri."
             }
+        }
+    }
+
+    fun saveHypoEvent(
+        glucoseRaw: String,
+        treatmentFood: String,
+        carbsGrams: Int?,
+        scheduleRecheck15m: Boolean
+    ) {
+        val settings = uiState.value.settings
+        val mgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, settings.glucoseUnit)
+        if (!com.example.data.HypoEventHelper.isValidHypoEntry(mgDl, carbsGrams)) {
+            _snackbarMessage.value = "Valore glicemia ipo non valido."
+            return
+        }
+        val now = System.currentTimeMillis()
+        val entry = MealLogEntity(
+            title = "Ipoglicemia",
+            recognizedItemsSummary = treatmentFood.ifBlank { "Correzione ipoglicemia" },
+            estimatedCarbsGrams = (carbsGrams ?: 0).coerceIn(0, 200),
+            insulinUnits = 0.0,
+            category = DoseCategory.MEAL_ONLY,
+            glucoseMgDl = mgDl,
+            note = if (treatmentFood.isNotBlank()) "Ipo trattata con: $treatmentFood" else "Episodio ipoglicemia",
+            timestampMillis = now,
+            isHypoEvent = true,
+            hypoTreatmentFood = treatmentFood.trim().take(200),
+            hypoTreatmentCarbsGrams = carbsGrams?.coerceIn(0, 200),
+            hypoRecheckReminderScheduled = scheduleRecheck15m
+        )
+        viewModelScope.launch {
+            repository.saveMealLog(entry)
+                .onSuccess { key ->
+                    GlucoPulseWidgetProvider.requestUpdate(appContext)
+                    if (scheduleRecheck15m) {
+                        val exact = ReminderScheduler.scheduleHypoRecheckReminder(
+                            context = appContext,
+                            cloudId = key,
+                            userId = currentUserId,
+                            eventTimestampMillis = now
+                        )
+                        if (!exact) _exactAlarmDenied.value = true
+                    }
+                    _snackbarMessage.value = buildString {
+                        append("Ipoglicemia registrata")
+                        if (scheduleRecheck15m) append(" • ricontrollo tra 15 min")
+                    }
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Errore salvataggio ipoglicemia."
+                }
+        }
+    }
+
+    fun recordHypoRecheckGlucose(entry: MealLogEntity, glucoseRaw: String) {
+        val settings = uiState.value.settings
+        val mgDl = BolusCalculator.parseGlucoseInputToMgDl(glucoseRaw, settings.glucoseUnit)
+        if (mgDl == null) {
+            _snackbarMessage.value = "Valore glicemia ricontrollo non valido."
+            return
+        }
+        viewModelScope.launch {
+            repository.recordHypoRecheckGlucose(entry.cloudId, mgDl, System.currentTimeMillis())
+                .onSuccess {
+                    ReminderScheduler.cancelHypoRecheckReminder(appContext, entry.cloudId)
+                    _snackbarMessage.value = "Ricontrollo ipo salvato: ${BolusCalculator.formatGlucose(mgDl, settings.glucoseUnit)}"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Errore salvataggio ricontrollo ipo."
+                }
         }
     }
 
     fun saveSafetyAndModePreferences(
         useInsulinPump: Boolean,
         highDoseThresholdUnits: Double,
+        antiStackingThresholdUnits: Double,
         enableTwoHourGlucoseReminder: Boolean
     ) {
+        val oldSettings = uiState.value.settings
+        val newSettings = oldSettings.copy(
+            useInsulinPump = useInsulinPump,
+            highDoseConfirmationThresholdUnits = highDoseThresholdUnits,
+            antiStackingIobThresholdUnits = antiStackingThresholdUnits,
+            enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
+        )
         viewModelScope.launch {
             repository.saveSafetyAndModePreferences(
                 useInsulinPump = useInsulinPump,
                 highDoseThresholdUnits = highDoseThresholdUnits,
-                enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
+                enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder,
+                antiStackingThresholdUnits = antiStackingThresholdUnits
             ).onSuccess {
+                recordParameterDiff(oldSettings, newSettings)
                 _snackbarMessage.value = if (useInsulinPump) {
                     "Modalità microinfusore salvata."
                 } else {
@@ -592,20 +894,118 @@ class MainViewModel(
         }
     }
 
+    fun saveFavoriteMeal(meal: FavoriteMeal) {
+        val current = uiState.value.favoriteMeals
+        val updated = if (current.any { it.id == meal.id }) {
+            current.map { if (it.id == meal.id) meal else it }
+        } else {
+            (current + meal).take(com.example.data.FavoriteMealsCodec.MAX_FAVORITE_MEALS)
+        }
+        viewModelScope.launch {
+            repository.preferences.saveFavoriteMeals(updated)
+            _snackbarMessage.value = "Pasto preferito \"${meal.name}\" salvato."
+        }
+    }
+
+    fun deleteFavoriteMeal(meal: FavoriteMeal) {
+        val updated = uiState.value.favoriteMeals.filterNot { it.id == meal.id }
+        viewModelScope.launch {
+            repository.preferences.saveFavoriteMeals(updated)
+            _snackbarMessage.value = "Pasto preferito eliminato."
+        }
+    }
+
+    private suspend fun recordParameterDiff(oldSettings: TherapySettings, newSettings: TherapySettings) {
+        val changes = ParameterChangeTracker.diff(oldSettings, newSettings, System.currentTimeMillis())
+        if (changes.isEmpty()) return
+        val existing = ParameterChangeCodec.decode(repository.preferences.getParameterHistoryRaw())
+        val updated = (changes + existing).take(ParameterChangeCodec.MAX_HISTORY_ENTRIES)
+        repository.preferences.saveParameterHistoryRaw(ParameterChangeCodec.encode(updated))
+    }
+
     fun buildBackupJson(): String = BackupManager.exportBackupJson(
         settings = uiState.value.settings,
-        logs = uiState.value.mealLogs
+        logs = uiState.value.mealLogs,
+        favoriteMeals = uiState.value.favoriteMeals,
+        parameterHistoryRaw = ParameterChangeCodec.encode(uiState.value.parameterHistory)
     )
+
+    fun runAutoBackupNow() {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val payloadJson = buildBackupJson()
+            val wrapped = AutoBackupCodec.wrapWithChecksum(payloadJson, now)
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val dir = File(appContext.filesDir, "auto_backups").apply { mkdirs() }
+                    File(dir, "latest_backup.json").writeText(wrapped, Charsets.UTF_8)
+                }
+            }
+            res.onSuccess {
+                repository.preferences.setLastAutoBackupMillis(now)
+                _snackbarMessage.value = "Copia automatica locale salvata e verificata (SHA-256)."
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Impossibile creare copia locale."
+            }
+        }
+    }
+
+    suspend fun loadLastAutoBackupPayload(): Result<GlucoPulseBackupPayload> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val file = File(appContext.filesDir, "auto_backups/latest_backup.json")
+                require(file.exists()) { "Nessuna copia automatica locale trovata." }
+                AutoBackupCodec.parseAndVerify(file.readText(Charsets.UTF_8)).getOrThrow()
+            }
+        }
+
+    suspend fun generatePdfReport(periodDays: Int): Result<File> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            PdfReportGenerator.generate(
+                context = appContext,
+                periodDays = periodDays,
+                settings = uiState.value.settings,
+                logs = uiState.value.mealLogs,
+                parameterHistory = uiState.value.parameterHistory
+            )
+        }
 
     fun restoreBackup(backup: GlucoPulseBackupPayload) {
         viewModelScope.launch {
+            if (backup.favoriteMeals.isNotEmpty()) {
+                repository.preferences.saveFavoriteMeals(backup.favoriteMeals)
+            }
+            if (!backup.parameterHistoryRaw.isNullOrBlank()) {
+                repository.preferences.saveParameterHistoryRaw(backup.parameterHistoryRaw)
+            }
             repository.restoreBackup(backup)
                 .onSuccess { count ->
+                    GlucoPulseWidgetProvider.requestUpdate(appContext)
                     _snackbarMessage.value = "Backup ripristinato: $count voci di diario e parametri aggiornati."
                 }
                 .onFailure { err ->
                     _snackbarMessage.value = err.localizedMessage ?: "Errore durante il ripristino del backup."
                 }
+        }
+    }
+
+    fun importSensorFileContent(rawContent: String) {
+        SensorImportParser.parseFileContent(rawContent)
+            .onSuccess { readings ->
+                viewModelScope.launch {
+                    repository.preferences.saveSensorReadingsRaw(SensorImportParser.encode(readings))
+                    _snackbarMessage.value = "Importate ${readings.size} letture dal file sensore."
+                }
+            }
+            .onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "File sensore non valido."
+            }
+    }
+
+    fun clearSensorReadings() {
+        viewModelScope.launch {
+            repository.preferences.saveSensorReadingsRaw("")
+            _snackbarMessage.value = "Dati sensore importati rimossi."
         }
     }
 

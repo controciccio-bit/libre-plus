@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -80,6 +83,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.AppGuideDialog
 import com.example.ui.components.ConfirmBackupRestoreDialog
 import com.example.ui.components.MealLogEditorDialog
+import com.example.ui.components.QuickHypoDialog
 import com.example.ui.screens.ActiveInsulinScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DiaryScreen
@@ -145,7 +149,9 @@ private val appDestinations = listOf(
 class MainActivity : ComponentActivity() {
 
     private val openDiaryTrigger = mutableStateOf(false)
+    private val openHypoDialogTrigger = mutableStateOf(false)
     private val deepLinkGlucose2hCloudId = mutableStateOf<String?>(null)
+    private val deepLinkHypoRecheckCloudId = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -157,9 +163,13 @@ class MainActivity : ComponentActivity() {
             GlucoPulseTheme {
                 AppContent(
                     openDiaryRequested = openDiaryTrigger.value,
+                    openHypoDialogRequested = openHypoDialogTrigger.value,
                     deepLinkGlucose2hCloudId = deepLinkGlucose2hCloudId.value,
+                    deepLinkHypoRecheckCloudId = deepLinkHypoRecheckCloudId.value,
                     onConsumeOpenDiary = { openDiaryTrigger.value = false },
+                    onConsumeOpenHypoDialog = { openHypoDialogTrigger.value = false },
                     onConsumeDeepLinkGlucose2h = { deepLinkGlucose2hCloudId.value = null },
+                    onConsumeDeepLinkHypoRecheck = { deepLinkHypoRecheckCloudId.value = null },
                     onShareCsv = { csv -> shareCsvContent(csv) }
                 )
             }
@@ -176,14 +186,24 @@ class MainActivity : ComponentActivity() {
     private fun consumeNotificationExtras(intent: Intent?) {
         if (intent == null) return
         val openDiary = intent.getBooleanExtra(ReminderScheduler.EXTRA_OPEN_DIARY, false)
+        val openHypo = intent.getBooleanExtra(com.example.widget.WidgetSummaryFormatter.EXTRA_OPEN_HYPO_DIALOG, false)
         val cloudId = intent.getStringExtra(ReminderScheduler.EXTRA_OPEN_GLUCOSE_2H_CLOUD_ID)
-        if (openDiary || !cloudId.isNullOrBlank()) {
+        val hypoCloudId = intent.getStringExtra(ReminderScheduler.EXTRA_OPEN_HYPO_RECHECK_CLOUD_ID)
+        if (openHypo) {
+            openHypoDialogTrigger.value = true
+            intent.removeExtra(com.example.widget.WidgetSummaryFormatter.EXTRA_OPEN_HYPO_DIALOG)
+        }
+        if (openDiary || !cloudId.isNullOrBlank() || !hypoCloudId.isNullOrBlank()) {
             openDiaryTrigger.value = true
             if (!cloudId.isNullOrBlank()) {
                 deepLinkGlucose2hCloudId.value = cloudId
             }
+            if (!hypoCloudId.isNullOrBlank()) {
+                deepLinkHypoRecheckCloudId.value = hypoCloudId
+            }
             intent.removeExtra(ReminderScheduler.EXTRA_OPEN_DIARY)
             intent.removeExtra(ReminderScheduler.EXTRA_OPEN_GLUCOSE_2H_CLOUD_ID)
+            intent.removeExtra(ReminderScheduler.EXTRA_OPEN_HYPO_RECHECK_CLOUD_ID)
         }
     }
 
@@ -200,9 +220,13 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppContent(
     openDiaryRequested: Boolean,
+    openHypoDialogRequested: Boolean,
     deepLinkGlucose2hCloudId: String?,
+    deepLinkHypoRecheckCloudId: String?,
     onConsumeOpenDiary: () -> Unit,
+    onConsumeOpenHypoDialog: () -> Unit,
     onConsumeDeepLinkGlucose2h: () -> Unit,
+    onConsumeDeepLinkHypoRecheck: () -> Unit,
     onShareCsv: (String) -> Unit
 ) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -239,9 +263,13 @@ private fun AppContent(
                 viewModel = viewModel,
                 userEmail = user.email,
                 openDiaryRequested = openDiaryRequested,
+                openHypoDialogRequested = openHypoDialogRequested,
                 deepLinkGlucose2hCloudId = deepLinkGlucose2hCloudId,
+                deepLinkHypoRecheckCloudId = deepLinkHypoRecheckCloudId,
                 onConsumeOpenDiary = onConsumeOpenDiary,
+                onConsumeOpenHypoDialog = onConsumeOpenHypoDialog,
                 onConsumeDeepLinkGlucose2h = onConsumeDeepLinkGlucose2h,
+                onConsumeDeepLinkHypoRecheck = onConsumeDeepLinkHypoRecheck,
                 onShareCsv = onShareCsv
             )
         }
@@ -254,9 +282,13 @@ private fun GlucoPulseAppRoot(
     viewModel: MainViewModel,
     userEmail: String?,
     openDiaryRequested: Boolean,
+    openHypoDialogRequested: Boolean,
     deepLinkGlucose2hCloudId: String?,
+    deepLinkHypoRecheckCloudId: String?,
     onConsumeOpenDiary: () -> Unit,
+    onConsumeOpenHypoDialog: () -> Unit,
     onConsumeDeepLinkGlucose2h: () -> Unit,
+    onConsumeDeepLinkHypoRecheck: () -> Unit,
     onShareCsv: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -270,6 +302,7 @@ private fun GlucoPulseAppRoot(
 
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showGuideDialog by remember { mutableStateOf(false) }
+    var showHypoDialog by remember { mutableStateOf(false) }
     var editingLogFromIob by remember { mutableStateOf<MealLogEntity?>(null) }
     var pendingBackupImport by remember { mutableStateOf<GlucoPulseBackupPayload?>(null) }
 
@@ -341,6 +374,27 @@ private fun GlucoPulseAppRoot(
         }
     }
 
+    val importSensorLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val readRes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                            it.readText()
+                        } ?: error("Impossibile leggere il file sensore.")
+                    }
+                }
+                readRes.onSuccess { raw ->
+                    viewModel.importSensorFileContent(raw)
+                }.onFailure { err ->
+                    viewModel.showMessage(err.localizedMessage ?: "Errore lettura file sensore.")
+                }
+            }
+        }
+    }
+
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -403,6 +457,17 @@ private fun GlucoPulseAppRoot(
         )
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshExactAlarmStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(uiState.snackbarMessage) {
         uiState.snackbarMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -427,6 +492,13 @@ private fun GlucoPulseAppRoot(
         }
     }
 
+    LaunchedEffect(openHypoDialogRequested) {
+        if (openHypoDialogRequested) {
+            showHypoDialog = true
+            onConsumeOpenHypoDialog()
+        }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
 
@@ -442,6 +514,16 @@ private fun GlucoPulseAppRoot(
                         )
                     },
                     actions = {
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = { showHypoDialog = true },
+                            colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                containerColor = com.example.ui.theme.LocalGlucoseColors.current.lowContainer,
+                                contentColor = com.example.ui.theme.LocalGlucoseColors.current.low
+                            ),
+                            modifier = Modifier.testTag("quick_hypo_topbar_btn")
+                        ) {
+                            Text("Sono in ipo", fontWeight = FontWeight.Bold)
+                        }
                         IconButton(
                             onClick = { showGuideDialog = true },
                             modifier = Modifier.testTag("help_guide_button")
@@ -521,6 +603,8 @@ private fun GlucoPulseAppRoot(
                             onSaveAnalyzedMealLog = viewModel::saveAnalyzedMealLog,
                             onSaveCustomPreset = viewModel::addCustomExtendedPreset,
                             onRequestNotificationPermission = requestNotificationPermissionIfNeeded,
+                            onOpenExactAlarmSettings = { ReminderScheduler.openExactAlarmSettings(context) },
+                            onCalculateManualMeal = viewModel::calculateManualMealEstimate,
                             onOpenParametersTab = { navigateSingleTop(NavRoutes.ROUTE_PARAMETERS) }
                         )
                     }
@@ -530,7 +614,9 @@ private fun GlucoPulseAppRoot(
                             uiState = uiState,
                             deepLinkGlucose2hCloudId = deepLinkGlucose2hCloudId,
                             onConsumeDeepLinkGlucose2h = onConsumeDeepLinkGlucose2h,
-                            onAddManualLog = { title, carbs, units, cat, glucose, note, timestampMillis ->
+                            deepLinkHypoRecheckCloudId = deepLinkHypoRecheckCloudId,
+                            onConsumeDeepLinkHypoRecheck = onConsumeDeepLinkHypoRecheck,
+                            onAddManualLog = { title, carbs, units, cat, glucose, note, timestampMillis, structuredNotes ->
                                 viewModel.saveMealLog(
                                     title = title,
                                     recognizedItemsSummary = "",
@@ -540,12 +626,14 @@ private fun GlucoPulseAppRoot(
                                     glucoseRaw = glucose,
                                     note = note,
                                     timestampMillis = timestampMillis,
-                                    clearAnalysisAfterSave = false
+                                    clearAnalysisAfterSave = false,
+                                    structuredNotes = structuredNotes
                                 )
                             },
                             onUpdateMealLog = viewModel::updateMealLog,
                             onSecondPartAction = viewModel::recordSecondPartOutcome,
                             onRecordGlucose2h = viewModel::recordPostMealGlucose2h,
+                            onRecordHypoRecheck = viewModel::recordHypoRecheckGlucose,
                             onDeleteLog = viewModel::deleteLog,
                             onClearAll = viewModel::clearAllLogs,
                             onExportCsv = onShareCsv
@@ -568,6 +656,8 @@ private fun GlucoPulseAppRoot(
                             onSaveSafetyAndMode = viewModel::saveSafetyAndModePreferences,
                             onAddCustomPreset = viewModel::addCustomExtendedPreset,
                             onDeleteCustomPreset = viewModel::deleteCustomExtendedPreset,
+                            onSaveFavoriteMeal = viewModel::saveFavoriteMeal,
+                            onDeleteFavoriteMeal = viewModel::deleteFavoriteMeal,
                             onExportBackupClick = {
                                 val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                                 exportBackupLauncher.launch("glucopulse_backup_$stamp.json")
@@ -575,6 +665,42 @@ private fun GlucoPulseAppRoot(
                             onImportBackupClick = {
                                 importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
                             },
+                            onRunAutoBackupNowClick = viewModel::runAutoBackupNow,
+                            onRestoreLastAutoBackupClick = {
+                                scope.launch {
+                                    viewModel.loadLastAutoBackupPayload()
+                                        .onSuccess { payload -> pendingBackupImport = payload }
+                                        .onFailure { err ->
+                                            viewModel.showMessage(err.localizedMessage ?: "Copia automatica non valida.")
+                                        }
+                                }
+                            },
+                            onExportPdfReportClick = { periodDays ->
+                                scope.launch {
+                                    viewModel.generatePdfReport(periodDays)
+                                        .onSuccess { pdfFile ->
+                                            val uri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                pdfFile
+                                            )
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/pdf"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, "GlucoPulse Report Diabetologo ($periodDays gg)")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Condividi report PDF"))
+                                        }
+                                        .onFailure { err ->
+                                            viewModel.showMessage(err.localizedMessage ?: "Errore generazione PDF.")
+                                        }
+                                }
+                            },
+                            onImportSensorFileClick = {
+                                importSensorLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/json", "text/plain"))
+                            },
+                            onClearSensorDataClick = viewModel::clearSensorReadings,
                             onSignOutClick = {
                                 GoogleAuthHelper.signOut(
                                     credentialManager = credentialManager,
@@ -589,6 +715,18 @@ private fun GlucoPulseAppRoot(
 
         if (showGuideDialog) {
             AppGuideDialog(onDismiss = { showGuideDialog = false })
+        }
+
+        if (showHypoDialog) {
+            QuickHypoDialog(
+                glucoseUnit = uiState.settings.glucoseUnit,
+                onConfirm = { glucoseRaw, food, carbs, recheck15m ->
+                    if (recheck15m) requestNotificationPermissionIfNeeded()
+                    viewModel.saveHypoEvent(glucoseRaw, food, carbs, recheck15m)
+                    showHypoDialog = false
+                },
+                onDismiss = { showHypoDialog = false }
+            )
         }
 
         pendingBackupImport?.let { payload ->
@@ -608,7 +746,7 @@ private fun GlucoPulseAppRoot(
                 glucoseUnit = uiState.settings.glucoseUnit,
                 initialEntry = entry,
                 onDismiss = { editingLogFromIob = null },
-                onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2hRaw ->
+                onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2hRaw, structuredNotes ->
                     viewModel.updateMealLog(
                         originalEntry = entry,
                         title = title,
@@ -618,7 +756,8 @@ private fun GlucoPulseAppRoot(
                         glucoseRaw = glucose,
                         note = note,
                         timestampMillis = timestampMillis,
-                        postMealGlucose2hRaw = post2hRaw
+                        postMealGlucose2hRaw = post2hRaw,
+                        structuredNotes = structuredNotes
                     )
                     editingLogFromIob = null
                 }

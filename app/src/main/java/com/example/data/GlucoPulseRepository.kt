@@ -65,10 +65,12 @@ class GlucoPulseRepository(
                 .limit(200)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
+                    val mapped = snapshot.toObjects(
                         FirestoreMealLog::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).map { it.toMealLogEntity() }
+                    runCatching { mirrorCloudLogsToLocal(mapped) }
+                    mapped
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -82,6 +84,65 @@ class GlucoPulseRepository(
                     throw error
                 }
         )
+    }
+
+    suspend fun getAllLocalLogs(): List<MealLogEntity> = mealLogDao.getAllLogs()
+
+    suspend fun getLocalLogByCloudId(cloudId: String): MealLogEntity? {
+        if (cloudId.isBlank()) return null
+        return if (cloudId.startsWith("local_")) {
+            val id = cloudId.removePrefix("local_").toLongOrNull() ?: return null
+            mealLogDao.getAllLogs().firstOrNull { it.id == id }
+        } else {
+            mealLogDao.getByCloudId(cloudId)
+        }
+    }
+
+    private suspend fun mirrorCloudLogsToLocal(cloudLogs: List<MealLogEntity>) {
+        // Keep any offline-created entries that haven't been pushed to Firestore yet
+        val pending = mealLogDao.getPendingSyncLogs()
+        mealLogDao.deleteAllCloudSynced()
+        if (cloudLogs.isNotEmpty()) {
+            mealLogDao.insertAll(cloudLogs.map { it.copy(syncPending = false) })
+        }
+        if (pending.isNotEmpty()) {
+            val cloudIds = cloudLogs.map { it.cloudId }.toSet()
+            pending.filterNot { it.cloudId in cloudIds }.forEach { mealLogDao.insert(it) }
+        }
+    }
+
+    suspend fun syncPendingLocalLogs(userId: String): Int {
+        val uid = auth.currentUser?.uid?.takeIf { it == userId && it.isNotBlank() } ?: return 0
+        val pending = mealLogDao.getPendingSyncLogs()
+        if (pending.isEmpty()) return 0
+        var synced = 0
+        for (entry in pending) {
+            try {
+                if (entry.cloudId.isBlank() || entry.cloudId.startsWith("local_")) {
+                    val docRef = mealLogsCollection(uid).document()
+                    docRef.set(buildCreateMealLogPayload(uid, entry)).await()
+                    mealLogDao.deleteById(entry.id)
+                    mealLogDao.insert(
+                        entry.copy(
+                            id = FirestoreMealLog.stableNumericId(docRef.id),
+                            cloudId = docRef.id,
+                            syncPending = false
+                        )
+                    )
+                } else {
+                    mealLogsCollection(uid).document(entry.cloudId)
+                        .set(buildCreateMealLogPayload(uid, entry))
+                        .await()
+                    mealLogDao.insert(entry.copy(syncPending = false))
+                }
+                synced++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Offline log sync deferred for ${entry.id}", e)
+            }
+        }
+        return synced
     }
 
     fun observeUserSettings(userId: String): Flow<TherapySettings> = flow {
@@ -169,10 +230,28 @@ class GlucoPulseRepository(
             docPath = docRef.path
             val payload = buildCreateMealLogPayload(uid, entry)
             docRef.set(payload).await()
+            val mirrored = entry.copy(
+                id = FirestoreMealLog.stableNumericId(docRef.id),
+                cloudId = docRef.id,
+                syncPending = false
+            )
+            runCatching { mealLogDao.insert(mirrored) }
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Offline-first fallback: always save locally so diary, IOB, and alarms never fail offline
+            val localId = runCatching {
+                mealLogDao.insert(entry.copy(id = 0L, cloudId = "", syncPending = true))
+            }.getOrNull()
+            if (localId != null && localId > 0L) {
+                val localKey = "local_$localId"
+                runCatching {
+                    mealLogDao.insert(entry.copy(id = localId, cloudId = localKey, syncPending = true))
+                }
+                Log.w(TAG, "Saved offline as $localKey (Firestore unavailable: ${e.message})")
+                return Result.success(localKey)
+            }
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
         }
@@ -187,7 +266,8 @@ class GlucoPulseRepository(
         glucoseMgDl: Int?,
         usedCamera: Boolean,
         note: String,
-        timestampMillis: Long = System.currentTimeMillis()
+        timestampMillis: Long = System.currentTimeMillis(),
+        structuredNotes: String = ""
     ): Result<String> = saveMealLog(
         MealLogEntity(
             title = title,
@@ -198,7 +278,8 @@ class GlucoPulseRepository(
             glucoseMgDl = glucoseMgDl,
             usedCamera = usedCamera,
             note = note,
-            timestampMillis = timestampMillis
+            timestampMillis = timestampMillis,
+            structuredNotes = structuredNotes
         )
     )
 
@@ -290,8 +371,21 @@ class GlucoPulseRepository(
                 updatePayload["carbsUncertaintyMinGrams"] = FieldValue.delete()
                 updatePayload["carbsUncertaintyMaxGrams"] = FieldValue.delete()
             }
+            val cleanStructuredNotes = entry.structuredNotes.trim().take(100)
+            if (cleanStructuredNotes.isNotEmpty()) {
+                updatePayload["structuredNotes"] = cleanStructuredNotes
+            } else {
+                updatePayload["structuredNotes"] = FieldValue.delete()
+            }
+            val cleanPred2h = entry.predictedGlucose2hMgDl?.takeIf { it in 20..600 }?.toLong()
+            if (cleanPred2h != null) {
+                updatePayload["predictedGlucose2hMgDl"] = cleanPred2h
+            } else {
+                updatePayload["predictedGlucose2hMgDl"] = FieldValue.delete()
+            }
 
             docRef.update(updatePayload).await()
+            runCatching { mealLogDao.insert(entry) }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -307,6 +401,7 @@ class GlucoPulseRepository(
         nowMillis: Long = System.currentTimeMillis()
     ): Result<MealLogEntity> {
         val updated = SecondPartOutcomeHelper.applyAction(entry, action, nowMillis)
+        runCatching { mealLogDao.insert(updated) }
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs/${entry.cloudId}"
         return try {
             val uid = requireUserId()
@@ -323,6 +418,36 @@ class GlucoPulseRepository(
                 payload["secondPartScheduledAtMillis"] = it
             }
             docRef.update(payload).await()
+            Result.success(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markSecondPartExpired(
+        entry: MealLogEntity,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<MealLogEntity> {
+        val updated = SecondPartOutcomeHelper.markExpired(entry, nowMillis)
+        if (updated == entry) return Result.success(entry)
+        runCatching { mealLogDao.insert(updated) }
+        if (entry.cloudId.isBlank() || entry.cloudId.startsWith("local_")) {
+            return Result.success(updated)
+        }
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return Result.success(updated)
+        val docPath = "users/$uid/meal_logs/${entry.cloudId}"
+        return try {
+            mealLogsCollection(uid).document(entry.cloudId).update(
+                mapOf(
+                    "secondPartStatus" to updated.secondPartStatus.name,
+                    "secondPartActionAtMillis" to (updated.secondPartActionAtMillis ?: nowMillis),
+                    "secondPartLog" to updated.secondPartLog.trim().take(500),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(updated)
         } catch (e: CancellationException) {
             throw e
@@ -351,10 +476,85 @@ class GlucoPulseRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            mealLogDao.getByCloudId(cloudId)?.let { local ->
+                runCatching {
+                    mealLogDao.insert(
+                        local.copy(
+                            postMealGlucose2hMgDl = safeGlucose.toInt(),
+                            postMealGlucose2hAtMillis = recordedAtMillis.coerceAtLeast(1L)
+                        )
+                    )
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val local = getLocalLogByCloudId(cloudId)
+            if (local != null) {
+                runCatching {
+                    mealLogDao.insert(
+                        local.copy(
+                            postMealGlucose2hMgDl = glucoseMgDl.coerceIn(20, 600),
+                            postMealGlucose2hAtMillis = recordedAtMillis.coerceAtLeast(1L),
+                            syncPending = true
+                        )
+                    )
+                }
+                return Result.success(Unit)
+            }
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordHypoRecheckGlucose(
+        cloudId: String,
+        glucoseMgDl: Int,
+        recordedAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val safeGlucose = glucoseMgDl.coerceIn(20, 600)
+        val local = getLocalLogByCloudId(cloudId)
+        if (local != null) {
+            runCatching {
+                mealLogDao.insert(
+                    local.copy(
+                        hypoRecheckGlucoseMgDl = safeGlucose,
+                        hypoRecheckAtMillis = recordedAtMillis.coerceAtLeast(1L),
+                        syncPending = cloudId.startsWith("local_")
+                    )
+                )
+            }
+        }
+        if (cloudId.isBlank() || cloudId.startsWith("local_")) return Result.success(Unit)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/meal_logs/$cloudId"
+        return try {
+            val uid = requireUserId()
+            val docRef = mealLogsCollection(uid).document(cloudId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "hypoRecheckGlucoseMgDl" to safeGlucose.toLong(),
+                    "hypoRecheckAtMillis" to recordedAtMillis.coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (local != null) {
+                runCatching {
+                    mealLogDao.insert(
+                        local.copy(
+                            hypoRecheckGlucoseMgDl = safeGlucose,
+                            hypoRecheckAtMillis = recordedAtMillis.coerceAtLeast(1L),
+                            syncPending = true
+                        )
+                    )
+                }
+                return Result.success(Unit)
+            }
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
@@ -391,6 +591,7 @@ class GlucoPulseRepository(
             val docRef = mealLogsCollection(uid).document(entry.cloudId)
             docPath = docRef.path
             docRef.delete().await()
+            runCatching { mealLogDao.deleteByCloudId(entry.cloudId) }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -554,13 +755,17 @@ class GlucoPulseRepository(
     suspend fun saveSafetyAndModePreferences(
         useInsulinPump: Boolean,
         highDoseThresholdUnits: Double,
-        enableTwoHourGlucoseReminder: Boolean
+        enableTwoHourGlucoseReminder: Boolean,
+        antiStackingThresholdUnits: Double? = null
     ): Result<Unit> {
         val clampedThreshold = highDoseThresholdUnits.coerceIn(1.0, 100.0)
+        val clampedAntiStack = (antiStackingThresholdUnits ?: preferences.getCurrentSettings().antiStackingIobThresholdUnits)
+            .coerceIn(0.1, 50.0)
         preferences.saveSafetyAndModePreferences(
             useInsulinPump = useInsulinPump,
             highDoseThresholdUnits = clampedThreshold,
-            enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
+            enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder,
+            antiStackingThresholdUnits = clampedAntiStack
         )
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/therapy"
         return try {
@@ -573,6 +778,7 @@ class GlucoPulseRepository(
                     mapOf(
                         "useInsulinPump" to useInsulinPump,
                         "highDoseConfirmationThresholdUnits" to clampedThreshold,
+                        "antiStackingIobThresholdUnits" to clampedAntiStack,
                         "enableTwoHourGlucoseReminder" to enableTwoHourGlucoseReminder,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -581,6 +787,7 @@ class GlucoPulseRepository(
                 val local = preferences.getCurrentSettings().copy(
                     useInsulinPump = useInsulinPump,
                     highDoseConfirmationThresholdUnits = clampedThreshold,
+                    antiStackingIobThresholdUnits = clampedAntiStack,
                     enableTwoHourGlucoseReminder = enableTwoHourGlucoseReminder
                 )
                 docRef.set(buildCreateSettingsPayload(uid, local)).await()
@@ -590,7 +797,8 @@ class GlucoPulseRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
-            Result.failure(e)
+            // Keep local DataStore success even offline
+            Result.success(Unit)
         }
     }
 
@@ -676,6 +884,26 @@ class GlucoPulseRepository(
             map["carbsUncertaintyMinGrams"] = minCho
             map["carbsUncertaintyMaxGrams"] = maxCho
         }
+        if (entry.isHypoEvent) map["isHypoEvent"] = true
+        if (entry.hypoTreatmentFood.isNotBlank()) {
+            map["hypoTreatmentFood"] = entry.hypoTreatmentFood.trim().take(200)
+        }
+        entry.hypoTreatmentCarbsGrams?.takeIf { it in 0..200 }?.let {
+            map["hypoTreatmentCarbsGrams"] = it.toLong()
+        }
+        entry.hypoRecheckGlucoseMgDl?.takeIf { it in 20..600 }?.let {
+            map["hypoRecheckGlucoseMgDl"] = it.toLong()
+        }
+        entry.hypoRecheckAtMillis?.takeIf { it > 0L }?.let {
+            map["hypoRecheckAtMillis"] = it
+        }
+        if (entry.hypoRecheckReminderScheduled) map["hypoRecheckReminderScheduled"] = true
+        if (entry.structuredNotes.isNotBlank()) {
+            map["structuredNotes"] = entry.structuredNotes.trim().take(100)
+        }
+        entry.predictedGlucose2hMgDl?.takeIf { it in 20..600 }?.let {
+            map["predictedGlucose2hMgDl"] = it.toLong()
+        }
         return map
     }
 
@@ -696,6 +924,7 @@ class GlucoPulseRepository(
             "carbRatioSchedules" to serializeSchedules(cleanSchedules),
             "useInsulinPump" to settings.useInsulinPump,
             "highDoseConfirmationThresholdUnits" to settings.highDoseConfirmationThresholdUnits.coerceIn(1.0, 100.0),
+            "antiStackingIobThresholdUnits" to settings.antiStackingIobThresholdUnits.coerceIn(0.1, 50.0),
             "enableTwoHourGlucoseReminder" to settings.enableTwoHourGlucoseReminder,
             "extendedBolusPresets" to serializePresets(cleanPresets),
             "createdAt" to FieldValue.serverTimestamp(),
@@ -716,6 +945,7 @@ class GlucoPulseRepository(
             "carbRatioSchedules" to serializeSchedules(cleanSchedules),
             "useInsulinPump" to settings.useInsulinPump,
             "highDoseConfirmationThresholdUnits" to settings.highDoseConfirmationThresholdUnits.coerceIn(1.0, 100.0),
+            "antiStackingIobThresholdUnits" to settings.antiStackingIobThresholdUnits.coerceIn(0.1, 50.0),
             "enableTwoHourGlucoseReminder" to settings.enableTwoHourGlucoseReminder,
             "extendedBolusPresets" to serializePresets(cleanPresets),
             "updatedAt" to FieldValue.serverTimestamp()

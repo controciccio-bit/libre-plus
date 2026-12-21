@@ -70,10 +70,12 @@ import kotlin.math.roundToInt
 fun DeliveryAndSafetySettingsCard(
     useInsulinPump: Boolean,
     highDoseThresholdUnits: Double,
+    antiStackingThresholdUnits: Double = 1.5,
     enableTwoHourReminder: Boolean,
     onSaveSafetyAndMode: (
         useInsulinPump: Boolean,
         highDoseThresholdUnits: Double,
+        antiStackingThresholdUnits: Double,
         enableTwoHourReminder: Boolean
     ) -> Unit,
     modifier: Modifier = Modifier
@@ -101,6 +103,9 @@ fun DeliveryAndSafetySettingsCard(
             if (highDoseThresholdUnits % 1.0 == 0.0) highDoseThresholdUnits.toInt().toString()
             else String.format(Locale.US, "%.1f", highDoseThresholdUnits)
         )
+    }
+    var antiStackText by remember(antiStackingThresholdUnits) {
+        mutableStateOf(String.format(Locale.US, "%.1f", antiStackingThresholdUnits))
     }
 
     Card(
@@ -165,7 +170,9 @@ fun DeliveryAndSafetySettingsCard(
                         pumpToggle = it
                         val parsed = thresholdText.replace(',', '.').toDoubleOrNull()?.coerceIn(1.0, 100.0)
                             ?: highDoseThresholdUnits
-                        onSaveSafetyAndMode(it, parsed, reminder2hToggle)
+                        val parsedAnti = antiStackText.replace(',', '.').toDoubleOrNull()?.coerceIn(0.1, 50.0)
+                            ?: antiStackingThresholdUnits
+                        onSaveSafetyAndMode(it, parsed, parsedAnti, reminder2hToggle)
                     },
                     modifier = Modifier.testTag("use_insulin_pump_switch")
                 )
@@ -208,7 +215,9 @@ fun DeliveryAndSafetySettingsCard(
                         reminder2hToggle = it
                         val parsed = thresholdText.replace(',', '.').toDoubleOrNull()?.coerceIn(1.0, 100.0)
                             ?: highDoseThresholdUnits
-                        onSaveSafetyAndMode(pumpToggle, parsed, it)
+                        val parsedAnti = antiStackText.replace(',', '.').toDoubleOrNull()?.coerceIn(0.1, 50.0)
+                            ?: antiStackingThresholdUnits
+                        onSaveSafetyAndMode(pumpToggle, parsed, parsedAnti, it)
                     },
                     modifier = Modifier.testTag("enable_2h_reminder_switch")
                 )
@@ -228,11 +237,25 @@ fun DeliveryAndSafetySettingsCard(
                     .testTag("high_dose_threshold_input")
             )
 
+            OutlinedTextField(
+                value = antiStackText,
+                onValueChange = { antiStackText = it },
+                label = { Text("Soglia avviso anti-sovrapposizione IOB (U)") },
+                supportingText = { Text("Mostra avviso prima di salvare una correzione se l'insulina attiva supera questo valore") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("anti_stacking_threshold_input")
+            )
+
             Button(
                 onClick = {
                     val parsed = thresholdText.replace(',', '.').toDoubleOrNull()?.coerceIn(1.0, 100.0)
                         ?: highDoseThresholdUnits
-                    onSaveSafetyAndMode(pumpToggle, parsed, reminder2hToggle)
+                    val parsedAnti = antiStackText.replace(',', '.').toDoubleOrNull()?.coerceIn(0.1, 50.0)
+                        ?: antiStackingThresholdUnits
+                    onSaveSafetyAndMode(pumpToggle, parsed, parsedAnti, reminder2hToggle)
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -450,11 +473,15 @@ fun ExtendedBolusPresetsCard(
 @Composable
 fun BackupRestoreCard(
     diaryCount: Int,
+    lastAutoBackupMillis: Long = 0L,
     onExportBackupClick: () -> Unit,
     onImportBackupClick: () -> Unit,
+    onRunAutoBackupNowClick: () -> Unit = {},
+    onRestoreLastAutoBackupClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantic = LocalGlucoseColors.current
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -478,10 +505,52 @@ fun BackupRestoreCard(
                 )
             }
             Text(
-                text = "Esporta o importa in un unico file JSON: diario ($diaryCount voci), parametri terapeutici, fasce orarie e preimpostazioni personalizzate. Prima di sovrascrivere viene chiesta conferma dopo la verifica del file.",
+                text = "Esporta o importa in un unico file JSON: diario ($diaryCount voci), parametri terapeutici, fasce orarie, preferiti, storico parametri e preimpostazioni. Prima di sovrascrivere viene chiesta conferma dopo la verifica integrità (SHA-256).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (lastAutoBackupMillis > 0L) {
+                            "Ultima copia automatica locale: ${dateFmt.format(Date(lastAutoBackupMillis))}"
+                        } else {
+                            "Nessuna copia automatica locale creata finora."
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRunAutoBackupNowClick,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("run_auto_backup_now_btn")
+                        ) {
+                            Text("Copia ora")
+                        }
+                        OutlinedButton(
+                            onClick = onRestoreLastAutoBackupClick,
+                            enabled = lastAutoBackupMillis > 0L,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("restore_auto_backup_btn")
+                        ) {
+                            Text("Ripristina copia")
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

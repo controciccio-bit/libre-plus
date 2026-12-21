@@ -27,8 +27,34 @@ class TherapyPreferences(private val context: Context) {
         val CARB_RATIO_SCHEDULES = stringPreferencesKey("carb_ratio_schedules_json")
         val USE_INSULIN_PUMP = booleanPreferencesKey("use_insulin_pump")
         val HIGH_DOSE_THRESHOLD = doublePreferencesKey("high_dose_confirmation_threshold_u")
+        val ANTI_STACKING_THRESHOLD = doublePreferencesKey("anti_stacking_iob_threshold_u")
         val ENABLE_2H_REMINDER = booleanPreferencesKey("enable_two_hour_glucose_reminder")
         val EXTENDED_BOLUS_PRESETS = stringPreferencesKey("extended_bolus_presets_json")
+        val FAVORITE_MEALS = stringPreferencesKey("favorite_meals_json")
+        val PARAMETER_HISTORY = stringPreferencesKey("parameter_change_history_json")
+        val LAST_AUTO_BACKUP_MILLIS = androidx.datastore.preferences.core.longPreferencesKey("last_auto_backup_millis")
+        val AUTO_BACKUP_URI = stringPreferencesKey("auto_backup_uri")
+        val SENSOR_READINGS = stringPreferencesKey("imported_sensor_readings_json")
+    }
+
+    val favoriteMealsFlow: Flow<List<FavoriteMeal>> = context.therapyDataStore.data.map { prefs ->
+        FavoriteMealsCodec.decode(prefs[Keys.FAVORITE_MEALS])
+    }
+
+    val parameterHistoryRawFlow: Flow<String?> = context.therapyDataStore.data.map { prefs ->
+        prefs[Keys.PARAMETER_HISTORY]
+    }
+
+    val lastAutoBackupMillisFlow: Flow<Long> = context.therapyDataStore.data.map { prefs ->
+        prefs[Keys.LAST_AUTO_BACKUP_MILLIS] ?: 0L
+    }
+
+    val autoBackupUriFlow: Flow<String?> = context.therapyDataStore.data.map { prefs ->
+        prefs[Keys.AUTO_BACKUP_URI]?.takeIf { it.isNotBlank() }
+    }
+
+    val sensorReadingsRawFlow: Flow<String?> = context.therapyDataStore.data.map { prefs ->
+        prefs[Keys.SENSOR_READINGS]
     }
 
     val settingsFlow: Flow<TherapySettings> = context.therapyDataStore.data.map { prefs ->
@@ -52,6 +78,8 @@ class TherapyPreferences(private val context: Context) {
             useInsulinPump = prefs[Keys.USE_INSULIN_PUMP] ?: defaults.useInsulinPump,
             highDoseConfirmationThresholdUnits = (prefs[Keys.HIGH_DOSE_THRESHOLD]
                 ?: defaults.highDoseConfirmationThresholdUnits).coerceIn(1.0, 100.0),
+            antiStackingIobThresholdUnits = (prefs[Keys.ANTI_STACKING_THRESHOLD]
+                ?: defaults.antiStackingIobThresholdUnits).coerceIn(0.1, 50.0),
             enableTwoHourGlucoseReminder = prefs[Keys.ENABLE_2H_REMINDER]
                 ?: defaults.enableTwoHourGlucoseReminder,
             extendedBolusPresets = presets
@@ -71,6 +99,7 @@ class TherapyPreferences(private val context: Context) {
             it[Keys.CARB_RATIO_SCHEDULES] = encodeSchedulesJson(settings.carbRatioSchedules)
             it[Keys.USE_INSULIN_PUMP] = settings.useInsulinPump
             it[Keys.HIGH_DOSE_THRESHOLD] = settings.highDoseConfirmationThresholdUnits.coerceIn(1.0, 100.0)
+            it[Keys.ANTI_STACKING_THRESHOLD] = settings.antiStackingIobThresholdUnits.coerceIn(0.1, 50.0)
             it[Keys.ENABLE_2H_REMINDER] = settings.enableTwoHourGlucoseReminder
             it[Keys.EXTENDED_BOLUS_PRESETS] = encodePresetsJson(settings.extendedBolusPresets)
         }
@@ -119,12 +148,53 @@ class TherapyPreferences(private val context: Context) {
     suspend fun saveSafetyAndModePreferences(
         useInsulinPump: Boolean,
         highDoseThresholdUnits: Double,
-        enableTwoHourGlucoseReminder: Boolean
+        enableTwoHourGlucoseReminder: Boolean,
+        antiStackingThresholdUnits: Double? = null
     ) {
         context.therapyDataStore.edit {
             it[Keys.USE_INSULIN_PUMP] = useInsulinPump
             it[Keys.HIGH_DOSE_THRESHOLD] = highDoseThresholdUnits.coerceIn(1.0, 100.0)
+            antiStackingThresholdUnits?.let { t ->
+                it[Keys.ANTI_STACKING_THRESHOLD] = t.coerceIn(0.1, 50.0)
+            }
             it[Keys.ENABLE_2H_REMINDER] = enableTwoHourGlucoseReminder
+        }
+    }
+
+    suspend fun saveFavoriteMeals(meals: List<FavoriteMeal>) {
+        context.therapyDataStore.edit {
+            it[Keys.FAVORITE_MEALS] = FavoriteMealsCodec.encode(meals)
+        }
+    }
+
+    suspend fun getFavoriteMeals(): List<FavoriteMeal> = favoriteMealsFlow.first()
+
+    suspend fun saveParameterHistoryRaw(rawJson: String) {
+        context.therapyDataStore.edit {
+            it[Keys.PARAMETER_HISTORY] = rawJson
+        }
+    }
+
+    suspend fun getParameterHistoryRaw(): String? = parameterHistoryRawFlow.first()
+
+    suspend fun setLastAutoBackupMillis(millis: Long) {
+        context.therapyDataStore.edit {
+            it[Keys.LAST_AUTO_BACKUP_MILLIS] = millis
+        }
+    }
+
+    suspend fun setAutoBackupUri(uri: String?) {
+        context.therapyDataStore.edit {
+            if (uri.isNullOrBlank()) it.remove(Keys.AUTO_BACKUP_URI)
+            else it[Keys.AUTO_BACKUP_URI] = uri
+        }
+    }
+
+    suspend fun getAutoBackupUri(): String? = autoBackupUriFlow.first()
+
+    suspend fun saveSensorReadingsRaw(rawJson: String) {
+        context.therapyDataStore.edit {
+            it[Keys.SENSOR_READINGS] = rawJson
         }
     }
 

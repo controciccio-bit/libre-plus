@@ -50,6 +50,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.ActiveInsulinCalculator
+import com.example.data.AntiStackingEvaluator
+import com.example.data.AntiStackingWarning
 import com.example.data.BolusCalculator
 import com.example.data.BolusDeliveryMode
 import com.example.data.DiaryCsvExporter
@@ -58,9 +61,14 @@ import com.example.data.MealLogEntity
 import com.example.data.SecondPartAction
 import com.example.data.SecondPartOutcomeHelper
 import com.example.data.SecondPartStatus
+import com.example.data.StructuredMealNote
+import com.example.data.StructuredNoteStatsCalculator
 import com.example.ui.GlucoUiState
+import com.example.ui.components.AntiStackingConfirmationDialog
 import com.example.ui.components.MealLogEditorDialog
+import com.example.ui.components.QuickHypoRecheckDialog
 import com.example.ui.components.QuickTwoHourGlucoseDialog
+import com.example.ui.components.StructuredNoteStatsCard
 import com.example.ui.theme.LocalGlucoseColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -73,6 +81,8 @@ fun DiaryScreen(
     uiState: GlucoUiState,
     deepLinkGlucose2hCloudId: String? = null,
     onConsumeDeepLinkGlucose2h: () -> Unit = {},
+    deepLinkHypoRecheckCloudId: String? = null,
+    onConsumeDeepLinkHypoRecheck: () -> Unit = {},
     onAddManualLog: (
         title: String,
         carbsGrams: Int,
@@ -80,7 +90,8 @@ fun DiaryScreen(
         category: DoseCategory,
         glucoseRaw: String,
         note: String,
-        timestampMillis: Long
+        timestampMillis: Long,
+        structuredNotes: String
     ) -> Unit,
     onUpdateMealLog: (
         originalEntry: MealLogEntity,
@@ -91,10 +102,12 @@ fun DiaryScreen(
         glucoseRaw: String,
         note: String,
         timestampMillis: Long,
-        postMealGlucose2hRaw: String
+        postMealGlucose2hRaw: String,
+        structuredNotes: String
     ) -> Unit,
     onSecondPartAction: (MealLogEntity, SecondPartAction) -> Unit,
     onRecordGlucose2h: (MealLogEntity, String) -> Unit,
+    onRecordHypoRecheck: (MealLogEntity, String) -> Unit = { _, _ -> },
     onDeleteLog: (MealLogEntity) -> Unit,
     onClearAll: () -> Unit,
     onExportCsv: (String) -> Unit,
@@ -108,11 +121,20 @@ fun DiaryScreen(
     var showManualDialog by remember { mutableStateOf(false) }
     var editingEntry by remember { mutableStateOf<MealLogEntity?>(null) }
     var glucose2hTargetEntry by remember { mutableStateOf<MealLogEntity?>(null) }
+    var hypoRecheckTargetEntry by remember { mutableStateOf<MealLogEntity?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var pendingManualCorrection by remember {
+        mutableStateOf<Pair<AntiStackingWarning, () -> Unit>?>(null)
+    }
 
     val deepLinkedEntry = remember(deepLinkGlucose2hCloudId, logs) {
         if (!deepLinkGlucose2hCloudId.isNullOrBlank()) {
             logs.firstOrNull { it.cloudId == deepLinkGlucose2hCloudId }
+        } else null
+    }
+    val deepLinkedHypoEntry = remember(deepLinkHypoRecheckCloudId, logs) {
+        if (!deepLinkHypoRecheckCloudId.isNullOrBlank()) {
+            logs.firstOrNull { it.cloudId == deepLinkHypoRecheckCloudId }
         } else null
     }
 
@@ -127,6 +149,7 @@ fun DiaryScreen(
     val todayLogs = remember(logs, startOfToday) { logs.filter { it.timestampMillis >= startOfToday } }
     val todayCarbs = remember(todayLogs) { todayLogs.sumOf { it.estimatedCarbsGrams } }
     val todayUnits = remember(todayLogs) { todayLogs.sumOf { it.insulinUnits } }
+    val structuredStats = remember(logs) { StructuredNoteStatsCalculator.calculate(logs) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -196,6 +219,24 @@ fun DiaryScreen(
                             Text("Aggiungi Voce Manuale")
                         }
                     }
+                }
+            }
+
+            uiState.sensorReadings.firstOrNull()?.let { latestSensor ->
+                item {
+                    com.example.ui.components.LatestSensorReadingStrip(
+                        reading = latestSensor,
+                        glucoseUnit = uiState.settings.glucoseUnit
+                    )
+                }
+            }
+
+            if (structuredStats.hasAnyTaggedData) {
+                item {
+                    StructuredNoteStatsCard(
+                        summary = structuredStats,
+                        glucoseUnit = uiState.settings.glucoseUnit
+                    )
                 }
             }
 
@@ -313,14 +354,72 @@ fun DiaryScreen(
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                                 )
                                             }
+                                        } else if (entry.secondPartStatus == SecondPartStatus.EXPIRED) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Text(
+                                                    text = "promemoria scaduto senza risposta",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        if (entry.isHypoEvent) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = semantic.lowContainer
+                                            ) {
+                                                val recheckSuffix = entry.hypoRecheckGlucoseMgDl?.let {
+                                                    " • 15m: ${BolusCalculator.formatGlucose(it, uiState.settings.glucoseUnit)}"
+                                                }.orEmpty()
+                                                Text(
+                                                    text = "Ipoglicemia$recheckSuffix",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = semantic.low,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        if (entry.syncPending) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant
+                                            ) {
+                                                Text(
+                                                    text = "locale (in attesa sync)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
                                         }
                                         entry.postMealGlucose2hMgDl?.let { post2h ->
+                                            val deltaSuffix = com.example.data.OutcomeComparisonHelper.computeDelta(entry)
+                                                ?.formatShort(uiState.settings.glucoseUnit)
+                                                ?.let { " • $it" }.orEmpty()
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
                                                 color = MaterialTheme.colorScheme.secondaryContainer
                                             ) {
                                                 Text(
-                                                    text = "2h: ${BolusCalculator.formatGlucose(post2h, uiState.settings.glucoseUnit)}",
+                                                    text = "2h: ${BolusCalculator.formatGlucose(post2h, uiState.settings.glucoseUnit)}$deltaSuffix",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        StructuredMealNote.parse(entry.structuredNotes).forEach { noteTag ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.tertiaryContainer
+                                            ) {
+                                                Text(
+                                                    text = noteTag.labelIt,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -438,6 +537,21 @@ fun DiaryScreen(
                                 }
                             }
 
+                            // Quick action to log 15m hypo recheck on hypo events
+                            if (entry.isHypoEvent) {
+                                TextButton(
+                                    onClick = { hypoRecheckTargetEntry = entry },
+                                    modifier = Modifier.testTag("log_hypo_recheck_btn_${entry.id}")
+                                ) {
+                                    Icon(Icons.Filled.MonitorHeart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (entry.hypoRecheckGlucoseMgDl == null) "Registra glicemia ricontrollo (15 min)"
+                                        else "Aggiorna ricontrollo 15m (${BolusCalculator.formatGlucose(entry.hypoRecheckGlucoseMgDl, uiState.settings.glucoseUnit)})"
+                                    )
+                                }
+                            }
+
                             // Quick action to log 2h post-meal glucose on meal boluses
                             if (entry.category == DoseCategory.MEAL_BOLUS) {
                                 TextButton(
@@ -463,10 +577,41 @@ fun DiaryScreen(
         MealLogEditorDialog(
             glucoseUnit = uiState.settings.glucoseUnit,
             onDismiss = { showManualDialog = false },
-            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, _ ->
-                onAddManualLog(title, carbs, units, cat, glucose, note, timestampMillis)
-                showManualDialog = false
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, _, structuredNotes ->
+                val saveAction: () -> Unit = {
+                    onAddManualLog(title, carbs, units, cat, glucose, note, timestampMillis, structuredNotes)
+                    showManualDialog = false
+                }
+                val iobSummary = ActiveInsulinCalculator.calculateSummary(
+                    logs = logs,
+                    nowMillis = System.currentTimeMillis(),
+                    durationHours = uiState.settings.insulinDurationHours
+                )
+                val warn = AntiStackingEvaluator.evaluate(
+                    summary = iobSummary,
+                    thresholdUnits = uiState.settings.antiStackingIobThresholdUnits,
+                    isCorrection = cat == DoseCategory.CORRECTION && units > 0.0
+                )
+                if (warn != null) {
+                    pendingManualCorrection = warn to saveAction
+                } else {
+                    saveAction()
+                }
             }
+        )
+    }
+
+    pendingManualCorrection?.let { (warn, proceed) ->
+        AntiStackingConfirmationDialog(
+            activeIobUnits = warn.activeIobUnits,
+            thresholdUnits = warn.thresholdUnits,
+            remainingMinutes = warn.remainingMinutes,
+            correctionUnitsLabel = "questa correzione",
+            onConfirm = {
+                pendingManualCorrection = null
+                proceed()
+            },
+            onDismiss = { pendingManualCorrection = null }
         )
     }
 
@@ -475,8 +620,8 @@ fun DiaryScreen(
             glucoseUnit = uiState.settings.glucoseUnit,
             initialEntry = entry,
             onDismiss = { editingEntry = null },
-            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2h ->
-                onUpdateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis, post2h)
+            onConfirm = { title, carbs, units, cat, glucose, note, timestampMillis, post2h, structuredNotes ->
+                onUpdateMealLog(entry, title, carbs, units, cat, glucose, note, timestampMillis, post2h, structuredNotes)
                 editingEntry = null
             }
         )
@@ -496,6 +641,23 @@ fun DiaryScreen(
             onDismiss = {
                 glucose2hTargetEntry = null
                 onConsumeDeepLinkGlucose2h()
+            }
+        )
+    }
+
+    val activeHypoEntry = hypoRecheckTargetEntry ?: deepLinkedHypoEntry
+    activeHypoEntry?.let { entry ->
+        QuickHypoRecheckDialog(
+            glucoseUnit = uiState.settings.glucoseUnit,
+            initialValueMgDl = entry.hypoRecheckGlucoseMgDl,
+            onConfirm = { rawGlucose ->
+                onRecordHypoRecheck(entry, rawGlucose)
+                hypoRecheckTargetEntry = null
+                onConsumeDeepLinkHypoRecheck()
+            },
+            onDismiss = {
+                hypoRecheckTargetEntry = null
+                onConsumeDeepLinkHypoRecheck()
             }
         )
     }
